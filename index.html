@@ -746,7 +746,7 @@ window.__SUPA_CFG = window.__SUPA_CFG || {
   key: "sb_publishable_pGZ99K5qYLk1r2N6L4UnfQ_JghLc6z7"
 };
 
-const Ha="masai.me.v1",SUPA_K="masai.supa.v1",_a=20,Li=.78;
+const Ha="masai.me.v1",SUPA_K="masai.supa.v1",_a=20,Li=1.12;
 const u={
   code:"",want:"",ws:null,topic:"",myPid:"p"+Math.random().toString(36).slice(2,10),
   joinedAt:Date.now(),seatOrd:null,joined:!1,refN:0,joinRef:"",hbT:0,
@@ -890,11 +890,11 @@ function Ii(){
   u.order.forEach((pid,idx)=>{
     let xPos=0,zPos=Ft;
     if(idx<row1Max){
-      const sp=row1Max<=8?Li:.74;
+      const sp=row1Max<=8?Li:1.08;
       xPos=(idx-(row1Max-1)/2)*sp;
       zPos=Ft;
     }else{
-      const r2N=tot-row1Max,j=idx-row1Max,sp=.78;
+      const r2N=tot-row1Max,j=idx-row1Max,sp=1.12;
       xPos=(j-(r2N-1)/2)*sp+(r2N===row1Max?.28:0);
       zPos=Ft+.96;
     }
