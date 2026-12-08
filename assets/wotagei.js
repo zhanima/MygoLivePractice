@@ -31,12 +31,41 @@ let elapsedBeats = 0;
 let lastUpdate = 0;
 let lastTap;
 let lastTechniqueTap = { id: null, at: 0 };
-const stageTempo = window.mygoStageTempo;
+// Upstream has no tempo API, so fall back to the #bpm field and our own tap hooks.
+const tempoInput = document.getElementById('bpm');
+const stageTempo = window.mygoStageTempo ?? {
+  read: () => Number(tempoInput?.value) || 140,
+  setFromBeat(value) {
+    const next = Math.round(value);
+    bpm = next;
+    if (tempoInput) {
+      tempoInput.value = String(next);
+      tempoInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    updateActions();
+  },
+};
 let bpm = stageTempo.read();
 let tempoEntered = false;
 let hintSeen = false;
 try { hintSeen = localStorage.getItem(HINT_KEY) === '1'; } catch {}
 const intervals = [];
+
+if (!window.mygoStageTempo) {
+  const tap = () => acceptTap(performance.now());
+  tempoInput?.addEventListener('input', () => {
+    bpm = Number(tempoInput.value) || bpm;
+    updateActions();
+  });
+  window.addEventListener('keydown', event => {
+    if (event.repeat) return;
+    const key = event.key.toLowerCase();
+    if (key === 'r' || key === 'u' || key === 'f' || key === 'j' || key === ' ') tap();
+  });
+  for (const id of ['bJ', 'cPoint', 'bL', 'bR', 'bUL', 'bUR']) {
+    document.getElementById(id)?.addEventListener('pointerdown', tap);
+  }
+}
 
 function japanese() {
   return document.documentElement.lang === 'ja';
@@ -349,7 +378,16 @@ let lastPoints = null;
 // 开圈: clear the floor, pull the camera to a 45 degree overhead view, and let
 // the player plus a ring of added dancers do the same technique out of sync.
 // ---------------------------------------------------------------------------
-const circleButton = document.querySelector('#wotageiCircle');
+// 开圈 stays a localhost-only prototype: no button and no hooks on the public site.
+const circleButton = localPreview ? document.createElement('button') : null;
+if (circleButton) {
+  circleButton.id = 'wotageiCircle';
+  circleButton.type = 'button';
+  circleButton.setAttribute('aria-pressed', 'false');
+  circleButton.title = '开圈：长按退出';
+  circleButton.textContent = '开圈';
+  toggle.insertAdjacentElement('afterend', circleButton);
+}
 const CIRCLE_MAX = 16;
 const CIRCLE_START = 5;
 const CIRCLE_DEPTH = 1.5;
@@ -419,6 +457,7 @@ function circleTurn() {
 }
 
 function updatePlayerGroup() {
+  if (!circleButton) return;
   capturePlayerMeshes();
   if (!playerGroupReady) return;
   const angle = circle.on ? circle.playerFacing * circleTurn() : 0;
@@ -545,7 +584,7 @@ function sampleTechnique(member, now) {
 }
 
 function drawCircleMembers(now) {
-  if (!circle.on) return;
+  if (!circleButton || !circle.on) return;
   const useFeet = active && active.root === 'feet';
   // No technique: mirror the player's own actions (jump, crouch) so the ring moves with them.
   const mirrorY = !active && circle.anchor ? (circle.anchor.position.y - circle.anchorBaseY) : 0;
@@ -582,6 +621,7 @@ function drawCircleMembers(now) {
 }
 
 function updateCircle(now) {
+  if (!circleButton) return;
   const delta = circle.last ? Math.min(.1, (now - circle.last) / 1000) : 0;
   circle.last = now;
   const k = Math.min(1, delta * 5);
@@ -690,31 +730,34 @@ if (circleButton) {
 
 // The bundled app owns its renderer, so drive the camera from the one lookAt it
 // calls each frame and grab the scene the first time it updates its matrices.
+// Public builds skip both hooks entirely; 开圈 is localhost-only for now.
 const circleTarget = new THREE.Vector3();
 const lookAtOriginal = THREE.Object3D.prototype.lookAt;
-THREE.Object3D.prototype.lookAt = function (target, ...rest) {
-  if (this.isPerspectiveCamera && this.far === 80) {
-    if (circle.on) {
-      this.up.set(0, 1, 0);
-      const rx = circle.rx || 2.2, rz = circle.rz || 2;
-      this.position.set(circle.center.x, 5.4 + rx * .85, circle.center.z + rx * .85 + 3.4);
-      this.fov = 55;
-      this.updateProjectionMatrix();
-      circleTarget.set(circle.center.x, .5, circle.center.z - rz * .6);
-      openCrowd();
-      return lookAtOriginal.call(this, circleTarget, ...rest);
-    }
-  }
-  return lookAtOriginal.call(this, target, ...rest);
-};
 const updateWorldOriginal = THREE.Object3D.prototype.updateMatrixWorld;
-THREE.Object3D.prototype.updateMatrixWorld = function (force) {
-  if (this.isScene && !circle.scene) {
-    findStageScene(this);
-    syncCircleMembers();
-  }
-  return updateWorldOriginal.call(this, force);
-};
+if (circleButton) {
+  THREE.Object3D.prototype.lookAt = function (target, ...rest) {
+    if (this.isPerspectiveCamera && this.far === 80) {
+      if (circle.on) {
+        this.up.set(0, 1, 0);
+        const rx = circle.rx || 2.2, rz = circle.rz || 2;
+        this.position.set(circle.center.x, 5.4 + rx * .85, circle.center.z + rx * .85 + 3.4);
+        this.fov = 55;
+        this.updateProjectionMatrix();
+        circleTarget.set(circle.center.x, .5, circle.center.z - rz * .6);
+        openCrowd();
+        return lookAtOriginal.call(this, circleTarget, ...rest);
+      }
+    }
+    return lookAtOriginal.call(this, target, ...rest);
+  };
+  THREE.Object3D.prototype.updateMatrixWorld = function (force) {
+    if (this.isScene && !circle.scene) {
+      findStageScene(this);
+      syncCircleMembers();
+    }
+    return updateWorldOriginal.call(this, force);
+  };
+}
 
 window.__circle = circle;
 

@@ -1,12 +1,13 @@
-// Headless regression for 开圈: enter the circle, add dancers, play a technique, long-press out.\n// Needs the local preview on http://127.0.0.1:8765/ and a full-access shell (Chrome needs pipes).\n// Usage: node scripts/check-circle.mjs  (screenshots land in wotagei/out_play/daylight_pose_review)\n// Headless check for 开圈: enter, add dancers, play a technique, screenshot.
+// Headless check for 开圈: enter, add dancers, play a technique, screenshot.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const PAGE = process.argv[2] || 'http://127.0.0.1:8765/';
-const OUT = 'wotagei/out_play/daylight_pose_review';
+const OUT = fileURLToPath(new URL('../../wotagei/out_play/daylight_pose_review', import.meta.url));
 const PORT = 9334;
 const profile = mkdtempSync(join(tmpdir(), 'cdp-circle-'));
 const chrome = spawn(CHROME, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
