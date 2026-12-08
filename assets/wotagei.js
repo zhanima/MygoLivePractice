@@ -845,5 +845,6 @@ function peerPose(pid, x, elevation, z, nowMs) {
 }
 
 window.mygoWotagei = { pose, peerPose, peerAct };
+window.__remote = remoteTechniques;
 updateActions();
 ensurePoses();
