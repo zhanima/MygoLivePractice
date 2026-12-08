@@ -51,21 +51,10 @@ let hintSeen = false;
 try { hintSeen = localStorage.getItem(HINT_KEY) === '1'; } catch {}
 const intervals = [];
 
-if (!window.mygoStageTempo) {
-  const tap = () => acceptTap(performance.now());
-  tempoInput?.addEventListener('input', () => {
-    bpm = Number(tempoInput.value) || bpm;
-    updateActions();
-  });
-  window.addEventListener('keydown', event => {
-    if (event.repeat) return;
-    const key = event.key.toLowerCase();
-    if (key === 'r' || key === 'u' || key === 'f' || key === 'j' || key === ' ') tap();
-  });
-  for (const id of ['bJ', 'cPoint', 'bL', 'bR', 'bUL', 'bUR']) {
-    document.getElementById(id)?.addEventListener('pointerdown', tap);
-  }
-}
+tempoInput?.addEventListener('input', () => {
+  bpm = Number(tempoInput.value) || bpm;
+  updateActions();
+});
 
 function japanese() {
   return document.documentElement.lang === 'ja';
@@ -93,9 +82,9 @@ function updateActions() {
   more.setAttribute('aria-label', extraLabel);
   more.title = extraLabel;
   extras.setAttribute('aria-label', extraLabel);
-  const hintText = ja ? '振り・指差し・ジャンプを拍に合わせて3回入力すると BPM を測れます。' : '跟着节拍挥棒、指推或按 JUMP，至少三拍就能测出 BPM。';
+  const hintText = ja ? 'BPM ボタンを拍に合わせて3回叩くと測定、長押しで手入力。' : '跟着节拍点 BPM 按钮，至少三下测出速度；长按可手动输入。';
   if (hint.textContent !== hintText) hint.textContent = hintText;
-  tempo.title = ja ? '振り・指差し・ジャンプで BPM 測定／押すとリセット' : '挥棒、指推或跳跃测 BPM，点此清空打拍记录';
+  tempo.title = ja ? 'BPM ボタンで打拍、長押しで手入力' : '点按打拍测 BPM，长按手动输入';
   tempo.textContent = bpm + ' BPM';
   beats.value = active ? active.beats + ' 拍' : '— 拍';
   if (loadFailed) setStatus(ja ? '読込失敗・開き直して再試行' : '动作加载失败，重新打开可重试');
@@ -787,13 +776,42 @@ toggle.addEventListener('click', () => {
   if (actions.hidden) showExtras(false);
   else ensurePoses();
 });
-tempo.addEventListener('click', () => {
-  advance(performance.now());
-  lastTap = undefined;
-  intervals.length = 0;
+// Tap the BPM label to measure by hand; hold it to type a value.
+let tempoHold = 0;
+let tempoPressed = false;
+function setTempoValue(value) {
+  const next = Math.max(80, Math.min(220, Math.round(value)));
+  bpm = next;
+  tempoEntered = true;
+  stageTempo.setFromBeat(next);
+  hint.hidden = true;
   updateActions();
+}
+function manualTempo() {
+  const text = window.prompt('手动输入 BPM（80–220）', String(bpm));
+  if (text == null) return;
+  const value = Number(text);
+  if (Number.isFinite(value)) setTempoValue(value);
+}
+tempo.addEventListener('pointerdown', event => {
+  event.preventDefault();
+  tempoPressed = true;
+  clearTimeout(tempoHold);
+  tempoHold = setTimeout(() => {
+    tempoPressed = false;
+    manualTempo();
+  }, 600);
 });
-window.addEventListener('mygo:beat-action', event => acceptTap(event.detail));
+tempo.addEventListener('pointerup', () => {
+  clearTimeout(tempoHold);
+  if (!tempoPressed) return;
+  tempoPressed = false;
+  acceptTap(performance.now());
+});
+tempo.addEventListener('pointercancel', () => {
+  clearTimeout(tempoHold);
+  tempoPressed = false;
+});
 window.addEventListener('mygo:stage-tempo', ({detail}) => {
   advance(detail.now);
   bpm = detail.value;
