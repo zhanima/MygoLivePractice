@@ -105,8 +105,13 @@ function updateActions() {
   else setStatus('');
 }
 
+function broadcast(kind, data) {
+  try { window.__emitAct?.(kind, data); } catch {}
+}
+
 function start(id) {
   active = { id, ...poses[id] };
+  broadcast('wot', { i: id, b: poses[id].beats });
   if (!tempoEntered && !hintSeen) {
     hintSeen = true;
     try { localStorage.setItem(HINT_KEY, '1'); } catch {}
@@ -123,6 +128,7 @@ function advance(now) {
 
   elapsedBeats -= active.beats;
   active = undefined;
+  broadcast('wote', {});
   if (queued) {
     start(queued);
     queued = undefined;
@@ -800,6 +806,44 @@ window.addEventListener('mygo:stage-tempo', ({detail}) => {
   updateActions();
 });
 window.addEventListener('langchange', updateActions);
-window.mygoWotagei = { pose };
+// Peers in the same room replay the technique we broadcast, so a room can do 龙茅 together.
+const remoteTechniques = new Map();
+
+function peerAct(pid, kind, act) {
+  if (kind === 'wot') remoteTechniques.set(pid, { id: act.i, at: performance.now() });
+  else if (kind === 'wote') remoteTechniques.delete(pid);
+}
+
+function peerPose(pid, x, elevation, z, nowMs) {
+  const state = remoteTechniques.get(pid);
+  if (!state || !poses) return null;
+  const motion = poses[state.id];
+  if (!motion) {
+    remoteTechniques.delete(pid);
+    return null;
+  }
+  const elapsed = (nowMs - state.at) * bpm / 60_000;
+  if (elapsed < 0) return null;
+  if (elapsed >= motion.beats) {
+    remoteTechniques.delete(pid);
+    return null;
+  }
+  const frame = elapsed / motion.beats * (motion.frames.length - 1);
+  const first = motion.frames[Math.floor(frame)];
+  const next = motion.frames[Math.min(motion.frames.length - 1, Math.ceil(frame))];
+  const weight = frame % 1;
+  const points2d = first.map((point, joint) =>
+    point.map((v, axis) => v + (next[joint][axis] - v) * weight));
+  const heel = Math.max(points2d[10][1], points2d[11][1]);
+  const rootX = motion.root === 'feet' ? (points2d[10][0] + points2d[11][0]) * .5 : 0;
+  const points = points2d.map(([px, py], joint) => [
+    x - (px - rootX) * BODY_SCALE,
+    elevation + .05 + (heel - py) * BODY_SCALE,
+    z + DEPTH[joint],
+  ]);
+  return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw: 0 };
+}
+
+window.mygoWotagei = { pose, peerPose, peerAct };
 updateActions();
 ensurePoses();
