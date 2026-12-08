@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const CHROME = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const PAGE = process.argv[2] || 'http://127.0.0.1:8765/';
 const PORT = 9333;
 const profile = mkdtempSync(join(tmpdir(), 'cdp-'));
 const chrome = spawn(CHROME, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -27,7 +28,7 @@ async function waitJson(url, tries = 60, init = undefined) {
 }
 
 const version = await waitJson(`http://127.0.0.1:${PORT}/json/version`);
-const target = await waitJson(`http://127.0.0.1:${PORT}/json/new?${encodeURIComponent('http://127.0.0.1:8765/')}`, 60, { method: 'PUT' });
+const target = await waitJson(`http://127.0.0.1:${PORT}/json/new?${encodeURIComponent(PAGE)}`, 60, { method: 'PUT' });
 
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
