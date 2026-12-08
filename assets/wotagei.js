@@ -111,7 +111,7 @@ function broadcast(kind, data) {
 
 function start(id) {
   active = { id, ...poses[id] };
-  broadcast('wot', { i: id, b: poses[id].beats });
+  broadcast('wot', { i: id, b: poses[id].beats, v: bpm });
   if (!tempoEntered && !hintSeen) {
     hintSeen = true;
     try { localStorage.setItem(HINT_KEY, '1'); } catch {}
@@ -810,7 +810,7 @@ window.addEventListener('langchange', updateActions);
 const remoteTechniques = new Map();
 
 function peerAct(pid, kind, act) {
-  if (kind === 'wot') remoteTechniques.set(pid, { id: act.i, at: performance.now() });
+  if (kind === 'wot') remoteTechniques.set(pid, { id: act.i, at: performance.now(), bpm: act.v || bpm });
   else if (kind === 'wote') remoteTechniques.delete(pid);
 }
 
@@ -822,7 +822,7 @@ function peerPose(pid, x, elevation, z, nowMs) {
     remoteTechniques.delete(pid);
     return null;
   }
-  const elapsed = (nowMs - state.at) * bpm / 60_000;
+  const elapsed = (nowMs - state.at) * (state.bpm || bpm) / 60_000;
   if (elapsed < 0) return null;
   if (elapsed >= motion.beats) {
     remoteTechniques.delete(pid);
