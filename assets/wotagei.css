@@ -86,3 +86,18 @@
 @media (max-width: 440px) {
   #wotageiStatus:not(:empty) { flex: 1 0 100%; text-align: center; }
 }
+
+#wotageiMore[hidden], #wotageiExtras[hidden] { display: none; }
+
+#wotageiMore { min-width: 34px; }
+#wotageiMore[aria-expanded="true"] { color: var(--cy); border-color: var(--cy); }
+
+#wotageiExtras {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  max-height: min(130px, 24dvh);
+  overflow-y: auto;
+}

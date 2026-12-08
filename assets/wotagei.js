@@ -1,12 +1,16 @@
 const MIN_INTERVAL = 60_000 / 300;
 const MAX_INTERVAL = 60_000 / 45;
 const TEMPO_HISTORY = 7;
+const DOUBLE_TAP_MS = 320;
 const HINT_KEY = 'mygo.wotagei.bpm-hint-seen';
 const BODY_SCALE = .59;
 const DEPTH = [0, 0, -.08, -.115, -.16, -.215, .025, .025, -.075, -.075, 0, 0];
 
 const toggle = document.querySelector('#wotageiToggle');
 const actions = document.querySelector('#wotageiActions');
+const more = document.querySelector('#wotageiMore');
+const extras = document.querySelector('#wotageiExtras');
+const localPreview = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hint = document.querySelector('#wotageiBpmHint');
 const tempo = document.querySelector('#wotageiTempo');
 const beats = document.querySelector('#wotageiBeats');
@@ -26,6 +30,7 @@ let queued;
 let elapsedBeats = 0;
 let lastUpdate = 0;
 let lastTap;
+let lastTechniqueTap = { id: null, at: 0 };
 const stageTempo = window.mygoStageTempo;
 let bpm = stageTempo.read();
 let tempoEntered = false;
@@ -55,6 +60,10 @@ function updateActions() {
   }
   toggle.textContent = ja ? 'ヲタ芸' : '地下艺';
   actions.setAttribute('aria-label', toggle.textContent);
+  const extraLabel = ja ? '追加のヲタ芸' : '更多地下艺';
+  more.setAttribute('aria-label', extraLabel);
+  more.title = extraLabel;
+  extras.setAttribute('aria-label', extraLabel);
   const hintText = ja ? '振り・指差し・ジャンプを拍に合わせて3回入力すると BPM を測れます。' : '跟着节拍挥棒、指推或按 JUMP，至少三拍就能测出 BPM。';
   if (hint.textContent !== hintText) hint.textContent = hintText;
   tempo.title = ja ? '振り・指差し・ジャンプで BPM 測定／押すとリセット' : '挥棒、指推或跳跃测 BPM，点此清空打拍记录';
@@ -93,14 +102,47 @@ function advance(now) {
   updateActions();
 }
 
+async function fetchTechniques(path, options) {
+  const response = await fetch(new URL(path, import.meta.url), options);
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return (await response.json()).techniques;
+}
+
+function addExtraButtons(motions) {
+  for (const [id, motion] of Object.entries(motions)) {
+    const button = document.createElement('button');
+    button.className = 'b';
+    button.type = 'button';
+    button.dataset.technique = id;
+    button.textContent = motion.label;
+    extras.append(button);
+  }
+  more.hidden = !extras.childElementCount;
+}
+
+function showExtras(open) {
+  extras.hidden = !open;
+  more.setAttribute('aria-expanded', String(open));
+}
+
 async function loadPoses() {
   try {
-    const response = await fetch(new URL('./wotagei-public-poses.json', import.meta.url));
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    poses = (await response.json()).techniques;
+    const [core, extra, local] = await Promise.all([
+      fetchTechniques('./wotagei-public-poses.json'),
+      fetchTechniques('./wotagei-extra-poses.json').catch(error => {
+        console.warn('Extra wotagei motion:', error);
+        return {};
+      }),
+      localPreview ? fetchTechniques('./wotagei-local-poses.json', { cache: 'no-store' }).catch(error => {
+        console.warn('Local wotagei motion:', error);
+        return {};
+      }) : {},
+    ]);
+    poses = { ...core, ...extra, ...local };
+    addExtraButtons(Object.fromEntries(Object.entries(poses).filter(([id]) => !names[id])));
     for (const [id, motion] of Object.entries(poses)) {
       motion.turns = id === 'extra-印度舞';
-      motion.frames = cleanTracking(motion.frames, motion.turns);
+      if (!motion.reviewed) motion.frames = cleanTracking(motion.frames, motion.turns);
     }
     const id = requested;
     requested = undefined;
@@ -120,6 +162,23 @@ function ensurePoses() {
   if (poses || loading) return;
   loadFailed = false;
   loading = loadPoses();
+  updateActions();
+}
+
+// Double tap: cut the current technique and start the new one right away.
+function interruptTechnique(id) {
+  if (!poses) {
+    requested = id;
+    queued = undefined;
+    ensurePoses();
+    updateActions();
+    return;
+  }
+  const now = performance.now();
+  elapsedBeats = 0;
+  lastUpdate = now;
+  queued = undefined;
+  start(id);
   updateActions();
 }
 
@@ -230,8 +289,11 @@ function pose(now, playerX, elevation, playerZ) {
     point.map((v, axis) => v + (next[joint][axis] - v) * weight));
   const yaw = turns ? turnAngle(frames, frame) : 0;
   const heel = Math.max(points2d[10][1], points2d[11][1]);
+  // Weight shifts with planted feet: root the body on the ankles so the torso
+  // sways instead of the feet sliding sideways across the stage.
+  const rootX = active.root === 'feet' ? (points2d[10][0] + points2d[11][0]) * .5 : 0;
   const points = points2d.map(([x, y], joint) => [
-    playerX - x * BODY_SCALE,
+    playerX - (x - rootX) * BODY_SCALE,
     elevation + .05 + (heel - y) * BODY_SCALE,
     playerZ + DEPTH[joint] * Math.cos(yaw) + (joint % 2 ? -.12 : .12) * Math.sin(yaw),
   ]);
@@ -241,12 +303,22 @@ function pose(now, playerX, elevation, playerZ) {
 actions.addEventListener('click', event => {
   const button = event.target.closest('[data-technique]');
   if (!button) return;
-  selectTechnique(button.dataset.technique);
+  const id = button.dataset.technique;
+  const now = performance.now();
+  if (lastTechniqueTap.id === id && now - lastTechniqueTap.at < DOUBLE_TAP_MS) {
+    lastTechniqueTap.at = 0;
+    interruptTechnique(id);
+  } else {
+    lastTechniqueTap = { id, at: now };
+    selectTechnique(id);
+  }
 });
+more.addEventListener('click', () => showExtras(extras.hidden));
 toggle.addEventListener('click', () => {
   actions.hidden = !actions.hidden;
   toggle.setAttribute('aria-expanded', String(!actions.hidden));
-  if (!actions.hidden) ensurePoses();
+  if (actions.hidden) showExtras(false);
+  else ensurePoses();
 });
 tempo.addEventListener('click', () => {
   advance(performance.now());
