@@ -81,7 +81,7 @@ function updateActions() {
   more.setAttribute('aria-label', extraLabel);
   more.title = extraLabel;
   extras.setAttribute('aria-label', extraLabel);
-  const hintText = ja ? 'BPM ボタンを拍に合わせて3回叩くと測定、長押しで手入力。' : '跟着节拍点 BPM 按钮，至少三下测出速度；长按可手动输入。';
+  const hintText = ja ? 'BPM ボタンを3回叩くと測定、押したまま左右に動かすと調整。' : '跟着节拍点 BPM 按钮，至少三下测出速度；按住左右滑动可微调。';
   if (hint.textContent !== hintText) hint.textContent = hintText;
   tempo.title = ja ? '振り・指差し・ジャンプで BPM 測定／押すとリセット' : '挥棒、指推或跳跃测 BPM，点此清空打拍记录';
   tempo.textContent = bpm + ' BPM';
@@ -343,9 +343,8 @@ toggle.addEventListener('click', () => {
   if (actions.hidden) showExtras(false);
   else ensurePoses();
 });
-// Tap the BPM label to measure by hand; hold it to type a value.
-let tempoHold = 0;
-let tempoPressed = false;
+// Tap the BPM label to measure by hand; press and drag sideways to adjust it.
+let tempoDrag = null;
 function setTempoValue(value) {
   const next = Math.max(80, Math.min(220, Math.round(value)));
   bpm = next;
@@ -354,31 +353,26 @@ function setTempoValue(value) {
   hint.hidden = true;
   updateActions();
 }
-function manualTempo() {
-  const text = window.prompt('手动输入 BPM（80–220）', String(bpm));
-  if (text == null) return;
-  const value = Number(text);
-  if (Number.isFinite(value)) setTempoValue(value);
-}
 tempo.addEventListener('pointerdown', event => {
   event.preventDefault();
-  tempoPressed = true;
-  clearTimeout(tempoHold);
-  tempoHold = setTimeout(() => {
-    tempoPressed = false;
-    manualTempo();
-  }, 600);
+  tempo.setPointerCapture?.(event.pointerId);
+  tempoDrag = { x: event.clientX, base: bpm, moved: false, id: event.pointerId };
 });
-tempo.addEventListener('pointerup', () => {
-  clearTimeout(tempoHold);
-  if (!tempoPressed) return;
-  tempoPressed = false;
+tempo.addEventListener('pointermove', event => {
+  if (!tempoDrag || event.pointerId !== tempoDrag.id) return;
+  const dx = event.clientX - tempoDrag.x;
+  if (!tempoDrag.moved && Math.abs(dx) < 6) return;
+  tempoDrag.moved = true;
+  setTempoValue(tempoDrag.base + dx / 3);
+});
+tempo.addEventListener('pointerup', event => {
+  if (!tempoDrag || event.pointerId !== tempoDrag.id) return;
+  const moved = tempoDrag.moved;
+  tempoDrag = null;
+  if (moved) return;
   acceptTap(performance.now());
 });
-tempo.addEventListener('pointercancel', () => {
-  clearTimeout(tempoHold);
-  tempoPressed = false;
-});
+tempo.addEventListener('pointercancel', () => { tempoDrag = null; });
 window.addEventListener('mygo:stage-tempo', ({detail}) => {
   advance(detail.now);
   bpm = detail.value;
