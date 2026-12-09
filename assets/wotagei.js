@@ -34,11 +34,12 @@ const tempoInput = document.getElementById('bpm');
 const stageTempo = window.mygoStageTempo ?? {
   read: () => Number(tempoInput?.value) || 140,
   setFromBeat(value) {
-    const next = Math.round(value);
-    bpm = next;
+    const next = Math.max(Number(tempoInput?.min ?? 80), Math.min(Number(tempoInput?.max ?? 220), Math.round(value)));
     if (tempoInput) {
       tempoInput.value = String(next);
       tempoInput.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      bpm = next;
     }
     updateActions();
   },
@@ -82,7 +83,7 @@ function updateActions() {
   more.setAttribute('aria-label', extraLabel);
   more.title = extraLabel;
   extras.setAttribute('aria-label', extraLabel);
-  const hintText = ja ? 'BPM ボタンを3回叩くと測定、押したまま左右に動かすと調整。' : '跟着节拍点 BPM 按钮，至少三下测出速度；按住左右滑动可微调。';
+  const hintText = ja ? '曲に合わせて振り・指差し・ジャンプで3回拍を取るとBPMを測定できます。' : '跟着音乐挥棒、指推或跳跃，打三拍测 BPM。';
   if (hint.textContent !== hintText) hint.textContent = hintText;
   tempo.title = ja ? '振り・指差し・ジャンプで BPM 測定／押すとリセット' : '挥棒、指推或跳跃测 BPM，点此清空打拍记录';
   tempo.textContent = bpm + ' BPM';
@@ -237,6 +238,8 @@ function acceptTap(now) {
     if (intervals.length >= 2) {
       const sorted = [...intervals].sort((a, b) => a - b);
       const period = (sorted[Math.floor(sorted.length / 2)] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2;
+      tempoEntered = true;
+      hint.hidden = true;
       stageTempo.setFromBeat(60_000 / period);
     }
   }
@@ -1205,6 +1208,6 @@ function circleCenter() { return session.active ? circle.center : null; }
 
 window.__circle = circle;
 window.__session = session;
-window.mygoWotagei = { pose, peerPose, peerAct, circleSeat, circleCenter, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
+window.mygoWotagei = { tapBeat: acceptTap, pose, peerPose, peerAct, circleSeat, circleCenter, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
 updateActions();
 ensurePoses();
