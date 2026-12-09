@@ -424,7 +424,15 @@ function peerAct(pid, kind, act) {
     rememberMotion(pid, { id: act.i, at: now, start: now, bpm: act.v || bpm, legacy: true });
   } else if (kind === 'wote' && remoteTechniques.get(pid)?.legacy) remoteTechniques.delete(pid);
   else if (!circleEnabled) return;
-  else if (kind === 'cstate' && pid === roomPlayers[0] && act.round?.by === pid) applyRound(act.round);
+  else if (kind === 'cstate' && roomOnline.has(pid) && pid === roomPlayers[0] && act.round?.by === pid) applyRound(act.round);
+  else if (kind === 'creq' && roomOnline.has(pid)) broadcast('crecover', { to: pid, round: roomRound });
+  else if (kind === 'crecover' && act.to === selfPid() && roomOnline.has(pid)) {
+    applyRound(act.round);
+    if (recoveringRoom) {
+      recoveringRoom = false;
+      flushCircleIntent();
+    }
+  }
   else if (kind === 'cintent' && isAuthority()) reduceCircle(pid, act);
 }
 
@@ -461,7 +469,7 @@ function peerPose(pid, x, elevation, z, nowMs) {
 }
 
 // ---------------------------------------------------------------------------
-// 开圈: a room-wide session with opt-in members. The opener
+// 开圈 (localhost only): a room-wide session with opt-in members. The opener
 // decides which technique the NPCs perform; members stand on the ring and
 // non-members keep their normal seat.
 // ---------------------------------------------------------------------------
@@ -596,67 +604,73 @@ function arrivalOpening(plan, now) {
 }
 
 
+
 function layoutCircle(now = Date.now()) {
   if (!session.active) {
     circle.seats.clear();
     return;
   }
-  const order = memberOrder().map(pid => ({ pid }));
-  const arrived = circle.npcs.filter(npc => npc.plan.finish <= now)
-    .sort((a, b) => a.plan.finish - b.plan.finish);
-  for (const npc of arrived) {
-    // Insert into the interval the NPC actually entered. Reconstructing this
-    // order from shared arrival times also gives late viewers the same circle.
-    const phase = (npc.plan.angle - Math.PI + TAU) % TAU;
-    order.splice(1 + Math.floor(phase / TAU * order.length), 0, { npc });
-  }
-
-  let approaching = 0;
-  const seats = order.map((seat, index) => ({
-    ...seat, angle: Math.PI + index * TAU / order.length, weight: 1,
-  }));
+  const members = memberOrder();
+  const walking = roomRound?.walking ?? [];
+  const seated = members.filter(pid => !walking.includes(pid));
+  const arrivals = circle.npcs.map(npc => ({ npc, weight: arrivalOpening(npc.plan, now) }))
+    .filter(seat => seat.weight > 0)
+    .sort((a, b) => a.npc.plan.finish - b.npc.plan.finish);
   for (const npc of circle.npcs) {
-    const { plan } = npc;
-    if (plan.finish <= now) continue;
     npc.target = null;
-    const weight = arrivalOpening(plan, now);
-    if (weight <= 0) continue;
-    approaching += weight;
-    seats.push({ npc, angle: plan.angle, weight, entering: true });
+    npc.gateAngle = npc.plan.angle;
   }
-
-  const radius = ringRadius(order.length + approaching);
+  const order = memberSeats(seated, arrivals);
+  const occupancy = order.reduce((sum, seat) => sum + seat.weight, 0);
+  const radius = ringRadius(occupancy);
   const centerZ = ringZ(radius);
   circle.radius = radius;
   circle.center.z = centerZ;
-  if (approaching) yieldAtEntrances(seats, radius);
-
+  let edge = -.5;
   circle.seats.clear();
-  for (const seat of seats) {
-    if (seat.entering) continue;
-    const point = ringPoint(seat.angle, radius, centerZ);
-    if (seat.npc) seat.npc.target = point;
-    else circle.seats.set(seat.pid, point);
+  for (const seat of order) {
+    const angle = Math.PI + (edge + seat.weight / 2) * TAU / occupancy;
+    edge += seat.weight;
+    if (seat.npc && seat.npc.plan.finish > now) {
+      seat.npc.gateAngle = seat.npc.plan.angle + bearing(angle - seat.npc.plan.angle) * seat.weight;
+    } else {
+      const point = ringPoint(angle, radius, centerZ);
+      if (seat.npc) seat.npc.target = point;
+      else circle.seats.set(seat.pid, point);
+    }
   }
+  if (walking.length) setWalkingSeats(members, walking, order, occupancy, radius, centerZ);
 }
 
-function yieldAtEntrances(seats, radius) {
-  for (const seat of seats) seat.angle = (seat.angle + TAU) % TAU;
-  seats.sort((a, b) => a.angle - b.angle);
-  for (let iteration = 0; iteration < 8; iteration++) {
-    for (let index = 0; index < seats.length; index++) {
-      const left = seats[index], right = seats[(index + 1) % seats.length];
-      const distance = right.angle - left.angle + (index === seats.length - 1 ? TAU : 0);
-      const opening = left.entering ? left.weight : right.entering ? right.weight : 0;
-      const minimum = opening ? .94 * opening / radius : .66 / radius;
-      if (distance >= minimum) continue;
-      // A walker keeps its entrance angle. Its immediate neighbours yield.
-      const leftMove = Number(!left.entering), rightMove = Number(!right.entering);
-      if (!leftMove && !rightMove) continue;
-      const shift = (minimum - distance) / (leftMove + rightMove);
-      left.angle -= shift * leftMove;
-      right.angle += shift * rightMove;
-    }
+function memberSeats(members, arrivals) {
+  const order = members.map(pid => ({ pid, weight: 1 }));
+  for (const seat of arrivals) {
+    const phase = (seat.npc.plan.angle - Math.PI + TAU) % TAU;
+    order.splice(1 + Math.floor(phase / TAU * order.length), 0, seat);
+  }
+  return order;
+}
+
+function setWalkingSeats(members, walking, order, occupancy, radius, centerZ) {
+  const offsets = new Map();
+  let edge = -.5;
+  const occupied = order.map(seat => {
+    const angle = (edge + seat.weight / 2) * TAU / occupancy;
+    edge += seat.weight;
+    return angle;
+  });
+  const gaps = occupied.map((angle, index) =>
+    (angle + (occupied[index + 1] ?? (occupied[0] + TAU))) / 2);
+  for (const pid of walking) {
+    const preview = memberSeats(members.filter(player => player === pid || !walking.includes(player)),
+      order.filter(seat => seat.npc));
+    const phase = preview.findIndex(seat => seat.pid === pid) * TAU / preview.length;
+    const nearest = gaps.reduce((best, gap) =>
+      Math.abs(bearing(gap - phase)) < Math.abs(bearing(best - phase)) ? gap : best, gaps[0]);
+    const offset = offsets.get(nearest) ?? 0;
+    offsets.set(nearest, offset + 1);
+    const angle = Math.PI + nearest + (offset % 2 ? 1 : -1) * Math.ceil(offset / 2) * .16;
+    circle.seats.set(pid, { ...ringPoint(angle, radius, centerZ), arriving: true });
   }
 }
 
@@ -746,13 +760,19 @@ function drawNpcs(now) {
     }
 
     const entering = wallTime < plan.finish;
-    const gate = ringPoint(plan.angle, circle.radius, circle.center.z);
+    const gate = ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
     const progress = clamp01((wallTime - plan.at) / Math.max(1, plan.finish - plan.at));
     const initial = !npc.shown;
     let stride = 0;
     if (entering) {
-      npc.x = plan.x + (gate.x - plan.x) * progress;
-      npc.z = plan.z + (gate.z - plan.z) * progress;
+      const dx = plan.x + (gate.x - plan.x) * progress - npc.x;
+      const dz = plan.z + (gate.z - plan.z) * progress - npc.z;
+      const distance = Math.hypot(dx, dz);
+      const step = initial || distance < .001 ? 1 : Math.min(1, dt * NPC_WALK_SPEED / distance);
+      npc.x += dx * step;
+      npc.z += dz * step;
+      if (distance > .025) npc.entryHeading = heading(dx, dz);
+      else if (initial) npc.entryHeading = heading(gate.x - plan.x, gate.z - plan.z);
       stride = Math.sin((wallTime - plan.at) * .021) * Math.min(.27, (1 - progress) * plan.distance);
     } else {
       if (initial) {
@@ -765,7 +785,7 @@ function drawNpcs(now) {
         stride = Math.sin((wallTime - plan.at) * .014) * Math.min(.105, distance);
       }
     }
-    const facing = entering ? heading(gate.x - plan.x, gate.z - plan.z)
+    const facing = entering ? npc.entryHeading
       : heading(-npc.x, circle.center.z - npc.z);
     npc.facing = facing;
     npc.shown = true;
@@ -818,7 +838,11 @@ function showInvite(name) {
 let roomPlayers = [];
 let inRoomRoster = false;
 let roomRound = null;
-let deferredOpen = false;
+let roomReady = false;
+let recoveringRoom = false;
+let roomOnline = new Set();
+const circleIntents = [];
+let intentTimer;
 
 function roomPresence() {
   if (!circleEnabled) return {};
@@ -848,6 +872,9 @@ function applyRound(round) {
     circleLabel();
   }
   window.__syncPres?.();
+  retireCircleIntents();
+  clearTimeout(intentTimer);
+  if (circleIntents.length && roomReady) intentTimer = setTimeout(flushCircleIntent, 0);
 }
 
 function commitRound(state) {
@@ -856,55 +883,73 @@ function commitRound(state) {
   broadcast('cstate', { round });
 }
 
-function isAuthority() { return roomPlayers[0] === selfPid(); }
+function isAuthority() { return roomReady && !recoveringRoom && roomPlayers[0] === selfPid(); }
 
 function reduceCircle(pid, act) {
-  if (!roomPlayers.includes(pid)) return;
+  if (!roomOnline.has(pid)) return;
   const round = roomRound;
+  if (round?.acks?.includes(act.request)) {
+    if (pid !== selfPid()) broadcast('cstate', { round });
+    return;
+  }
+  const commit = state => commitRound({ ...state, acks: [...(round?.acks ?? []).slice(-31), act.request] });
   if (act.op === 'open') {
     if (round?.id || (round?.rev || 0) !== act.rev) return;
-    commitRound({ id: act.request, owner: pid, name: act.name, members: [pid],
+    commit({ id: act.request, owner: pid, name: act.name, members: [pid],
       count: 0, spawns: [], run: playerMotion(pid), runOwner: pid, baseline: 0 });
     return;
   }
   if (!round?.id || act.id !== round.id) return;
   if (act.op === 'dissolve' && pid === round.owner) {
-    commitRound({ id: null });
+    commit({ id: null });
   } else if (act.op === 'add' && pid === round.owner && round.count < CIRCLE_MAX) {
     const now = Date.now();
     const at = Math.max(now + 115, (round.spawns.at(-1) ?? 0) + NPC_START_INTERVAL);
     const arrivals = [...(round.arrivals ?? [])];
     arrivals[round.count] = makeArrival(round.count, round.members.length, at);
-    commitRound({ ...round, count: round.count + 1, spawns: [...round.spawns, at], arrivals });
+    commit({ ...round, count: round.count + 1, spawns: [...round.spawns, at], arrivals });
   } else if (act.op === 'join' && !round.members.includes(pid)) {
-    commitRound({ ...round, members: [...round.members, pid] });
+    const walking = act.walk ? [...(round.walking ?? []), pid] : round.walking;
+    commit({ ...round, members: [...round.members, pid], walking });
+  } else if (act.op === 'arrived' && round.walking?.includes(pid)) {
+    commit({ ...round, walking: round.walking.filter(member => member !== pid) });
   } else if (act.op === 'leave' && round.members.includes(pid)) {
-    reconcileMembers(round.members.filter(member => member !== pid));
+    reconcileMembers(round.members.filter(member => member !== pid), commit);
+  } else if (act.request && ['join', 'leave', 'arrived', 'add'].includes(act.op)) {
+    commit(round);
   }
 }
 
-function reconcileMembers(members) {
+function reconcileMembers(members, commit = commitRound) {
   const round = roomRound;
   const ordered = roomPlayers.filter(pid => members.includes(pid));
   if (!ordered.length) {
-    commitRound({ id: null });
+    commit({ id: null });
     return;
   }
   const owner = ordered.includes(round.owner) ? round.owner : ordered[0];
   const baseline = owner === round.owner ? round.baseline : playerMotion(owner)?.at ?? 0;
-  commitRound({ ...round, members: ordered, owner, baseline });
+  const walking = round.walking?.filter(pid => pid !== owner && ordered.includes(pid));
+  commit({ ...round, members: ordered, owner, baseline, walking });
 }
 
 function roomRoster(entries) {
   if (!circleEnabled || !entries.some(entry => entry.pid === selfPid())) return;
   if (!inRoomRoster && !roomRound && session.active) closeCircle();
   inRoomRoster = true;
+  const hadRoster = roomReady;
+  roomReady = true;
+  const previouslyOnline = roomOnline;
   roomPlayers = entries.map(entry => entry.pid);
+  roomOnline = new Set(entries.filter(entry => entry.online !== false).map(entry => entry.pid));
   let latest = roomRound;
-  for (const { round } of entries) {
-    if (newerRound(round, latest)) latest = round;
+  for (const { round, online } of entries) {
+    if (online !== false && newerRound(round, latest)) latest = round;
   }
   if (latest !== roomRound) applyRound(latest);
+  const resumed = recoveringRoom && (entries.length === 1 ||
+    entries.some(entry => entry.pid !== selfPid() && entry.online !== false && entry.round));
+  if (resumed) recoveringRoom = false;
   for (const { pid, motion } of entries) {
     if (pid !== selfPid()) rememberMotion(pid, motion);
   }
@@ -916,20 +961,31 @@ function roomRoster(entries) {
     if (survivors.length !== roomRound.members.length) reconcileMembers(survivors);
     else acceptCircleMotion(roomRound.owner, playerMotion(roomRound.owner));
   }
-  if (deferredOpen) {
-    deferredOpen = false;
-    if (!session.active) openCircle();
+  if (roomOnline.size > 1 && [...roomOnline].some(pid => pid !== selfPid() && !previouslyOnline.has(pid))) {
+    broadcast('creq', {});
+  }
+  if (!hadRoster || resumed) {
+    flushCircleIntent();
+  } else if (roomOnline.has(roomPlayers[0]) && circleIntents.length && !intentTimer) {
+    flushCircleIntent();
   }
 }
 
-function roomDisconnected() { roomPlayers = []; }
+function roomDisconnected() {
+  roomReady = false;
+  recoveringRoom = !!roomRound;
+  clearTimeout(intentTimer);
+  intentTimer = undefined;
+  roomOnline.clear();
+}
 
 function leaveRoom() {
   if (session.active && session.members.has(selfPid())) leaveCircle();
   closeCircle();
   roomRound = null;
   roomPlayers = [];
-  deferredOpen = false;
+  roomDisconnected();
+  circleIntents.length = 0;
   inRoomRoster = false;
   remoteTechniques.clear();
 }
@@ -938,18 +994,42 @@ function npcCount(value) {
   return Math.min(CIRCLE_MAX, Math.max(0, Math.trunc(Number(value)) || 0));
 }
 
-function sendCircle(op) {
-  if (op === 'open' && !roomPlayers.length) {
-    deferredOpen = true;
-    return;
+
+function retireCircleIntents() {
+  while (circleIntents.length) {
+    const act = circleIntents[0];
+    const round = roomRound;
+    if (!round?.acks?.includes(act.request) &&
+        (act.op === 'open' ? !round?.id :
+          act.id === round?.id && (!['add', 'dissolve'].includes(act.op) || round.owner === selfPid()))) break;
+    circleIntents.shift();
   }
-  const act = { op, id: roomRound?.id, rev: roomRound?.rev || 0 };
-  if (op === 'open') {
-    act.request = crypto.randomUUID();
-    act.name = myName();
-  }
+}
+
+function flushCircleIntent() {
+  clearTimeout(intentTimer);
+  intentTimer = undefined;
+  retireCircleIntents();
+  const act = circleIntents[0];
+  if (!act || !roomReady || recoveringRoom || !roomOnline.has(roomPlayers[0])) return;
+  if (act.op === 'open') act.rev = roomRound?.rev ?? 0;
+  const rev = roomRound?.rev ?? 0;
   if (isAuthority()) reduceCircle(selfPid(), act);
   else broadcast('cintent', act);
+  // A commit will drive the next intent via applyRound. Resend the same ID
+  // if its acknowledgement was lost, including after a socket reconnect.
+  if ((roomRound?.rev ?? 0) === rev) intentTimer = setTimeout(flushCircleIntent, 500);
+}
+
+function sendCircle(op) {
+  if (op !== 'add' && circleIntents.some(intent => intent.op === op)) return;
+  circleIntents.push({ op, id: roomRound?.id, name: op === 'open' ? myName() : undefined,
+    walk: op === 'join', request: crypto.randomUUID() });
+  if (circleIntents.length === 1) flushCircleIntent();
+}
+
+function arriveCircle(pid) {
+  if (pid === selfPid() && roomRound?.walking?.includes(pid)) sendCircle('arrived');
 }
 
 function openCircle() {
@@ -1062,7 +1142,7 @@ function crowdPlace(point, now) {
   for (const npc of circle.npcs) {
     const { plan } = npc;
     if (now < plan.at - 140 || now > plan.finish + 300) continue;
-    const target = npc.target ?? ringPoint(plan.angle, circle.radius, circle.center.z);
+    const target = npc.target ?? ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
     const dx = target.x - plan.x, dz = target.z - plan.z;
     const length = Math.hypot(dx, dz) || 1;
     const sideX = dz / length, sideZ = -dx / length;
@@ -1110,6 +1190,8 @@ function circleSeat(pid) {
 
 function circleCenter() { return session.active ? circle.center : null; }
 
-window.mygoWotagei = { pose, peerPose, peerAct, circleSeat, circleCenter, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
+window.__circle = circle;
+window.__session = session;
+window.mygoWotagei = { pose, peerPose, peerAct, circleSeat, circleCenter, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
 updateActions();
 ensurePoses();
