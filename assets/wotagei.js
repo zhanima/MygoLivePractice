@@ -10,7 +10,6 @@ const toggle = document.querySelector('#wotageiToggle');
 const actions = document.querySelector('#wotageiActions');
 const more = document.querySelector('#wotageiMore');
 const extras = document.querySelector('#wotageiExtras');
-const localPreview = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const hint = document.querySelector('#wotageiBpmHint');
 const tempo = document.querySelector('#wotageiTempo');
 const beats = document.querySelector('#wotageiBeats');
@@ -51,7 +50,9 @@ try { hintSeen = localStorage.getItem(HINT_KEY) === '1'; } catch {}
 const intervals = [];
 
 tempoInput?.addEventListener('input', () => {
+  advance(performance.now());
   bpm = Number(tempoInput.value) || bpm;
+  if (active) publishMotion();
   updateActions();
 });
 
@@ -99,7 +100,7 @@ function broadcast(kind, data) {
 
 function start(id) {
   active = { id, ...poses[id] };
-  broadcast('wot', { i: id, b: poses[id].beats, v: bpm });
+  if (!circleEnabled) broadcast('wot', { i: id, b: active.beats, v: bpm });
   if (!tempoEntered && !hintSeen) {
     hintSeen = true;
     try { localStorage.setItem(HINT_KEY, '1'); } catch {}
@@ -116,12 +117,13 @@ function advance(now) {
 
   elapsedBeats -= active.beats;
   active = undefined;
-  broadcast('wote', {});
+  if (!circleEnabled) broadcast('wote', {});
   if (queued) {
     start(queued);
     queued = undefined;
     if (elapsedBeats >= active.beats) active = undefined;
   }
+  publishMotion();
   updateActions();
 }
 
@@ -150,18 +152,14 @@ function showExtras(open) {
 
 async function loadPoses() {
   try {
-    const [core, extra, local] = await Promise.all([
+    const [core, extra] = await Promise.all([
       fetchTechniques('./wotagei-public-poses.json'),
       fetchTechniques('./wotagei-extra-poses.json').catch(error => {
         console.warn('Extra wotagei motion:', error);
         return {};
       }),
-      localPreview ? fetchTechniques('./wotagei-local-poses.json', { cache: 'no-store' }).catch(error => {
-        console.warn('Local wotagei motion:', error);
-        return {};
-      }) : {},
     ]);
-    poses = { ...core, ...extra, ...local };
+    poses = { ...core, ...extra };
     addExtraButtons(Object.fromEntries(Object.entries(poses).filter(([id]) => !names[id])));
     for (const [id, motion] of Object.entries(poses)) {
       motion.turns = id === 'extra-印度舞';
@@ -202,6 +200,7 @@ function interruptTechnique(id) {
   lastUpdate = now;
   queued = undefined;
   start(id);
+  publishMotion();
   updateActions();
 }
 
@@ -220,6 +219,7 @@ function selectTechnique(id) {
       lastUpdate = now;
       start(id);
     }
+    publishMotion();
   }
   updateActions();
 }
@@ -347,9 +347,13 @@ toggle.addEventListener('click', () => {
 let tempoDrag = null;
 function setTempoValue(value) {
   const next = Math.max(80, Math.min(220, Math.round(value)));
-  bpm = next;
   tempoEntered = true;
   stageTempo.setFromBeat(next);
+  if (bpm !== next) {
+    advance(performance.now());
+    bpm = next;
+    if (active) publishMotion();
+  }
   hint.hidden = true;
   updateActions();
 }
@@ -385,28 +389,68 @@ window.addEventListener('mygo:stage-tempo', ({detail}) => {
   updateActions();
 });
 window.addEventListener('langchange', updateActions);
-// Peers in the same room replay the technique we broadcast.
+
+// Each transition carries a wall-clock phase and the queued technique, so a
+// room snapshot can start rendering without having seen the original event.
 const remoteTechniques = new Map();
+let localMotion = null;
+let motionVersion = 0;
+
+function publishMotion() {
+  const now = Date.now();
+  localMotion = { at: motionVersion = Math.max(motionVersion + 1, now),
+    id: active?.id || null,
+    start: now - elapsedBeats * 60_000 / bpm, bpm,
+    next: active ? queued : undefined };
+  if (!circleEnabled) return;
+  if (window.__inRoom?.()) broadcast('wmotion', { motion: localMotion });
+  acceptCircleMotion(selfPid(), localMotion);
+  window.__syncPres?.();
+}
+
+function rememberMotion(pid, motion) {
+  if (!motion || !Number.isFinite(motion.at) || !Number.isFinite(motion.start)
+    || !(motion.bpm >= 45 && motion.bpm <= 300)) return;
+  const previous = remoteTechniques.get(pid);
+  if (previous && !previous.legacy && previous.at >= motion.at) return;
+  remoteTechniques.set(pid, motion);
+  acceptCircleMotion(pid, motion);
+}
 
 function peerAct(pid, kind, act) {
-  if (kind === 'wot') remoteTechniques.set(pid, { id: act.i, at: performance.now(), bpm: act.v || bpm });
-  else if (kind === 'wote') remoteTechniques.delete(pid);
+  if (kind === 'wmotion') rememberMotion(pid, act.motion);
+  else if (kind === 'wot' && !remoteTechniques.has(pid)) {
+    const now = Date.now();
+    rememberMotion(pid, { id: act.i, at: now, start: now, bpm: act.v || bpm, legacy: true });
+  } else if (kind === 'wote' && remoteTechniques.get(pid)?.legacy) remoteTechniques.delete(pid);
+  else if (!circleEnabled) return;
+  else if (kind === 'cstate' && roomOnline.has(pid) && pid === roomPlayers[0] && act.round?.by === pid) applyRound(act.round);
+  else if (kind === 'creq' && roomOnline.has(pid)) broadcast('crecover', { to: pid, round: roomRound });
+  else if (kind === 'crecover' && act.to === selfPid() && roomOnline.has(pid)) {
+    applyRound(act.round);
+    if (recoveringRoom) {
+      recoveringRoom = false;
+      flushCircleIntent();
+    }
+  }
+  else if (kind === 'cintent' && isAuthority()) reduceCircle(pid, act);
+}
+
+function motionFrame(state, now) {
+  let motion = poses?.[state?.id];
+  if (!motion) return null;
+  let elapsed = Math.max(0, now - state.start) * state.bpm / 60_000;
+  if (elapsed >= motion.beats) {
+    elapsed -= motion.beats;
+    motion = poses[state.next];
+  }
+  return motion && elapsed < motion.beats ? { motion, elapsed } : null;
 }
 
 function peerPose(pid, x, elevation, z, nowMs) {
-  const state = remoteTechniques.get(pid);
-  if (!state || !poses) return null;
-  const motion = poses[state.id];
-  if (!motion) {
-    remoteTechniques.delete(pid);
-    return null;
-  }
-  const elapsed = (nowMs - state.at) * (state.bpm || bpm) / 60_000;
-  if (elapsed < 0) return null;
-  if (elapsed >= motion.beats) {
-    remoteTechniques.delete(pid);
-    return null;
-  }
+  const playing = motionFrame(remoteTechniques.get(pid), Date.now());
+  if (!playing) return null;
+  const { motion, elapsed } = playing;
   const frame = elapsed / motion.beats * (motion.frames.length - 1);
   const first = motion.frames[Math.floor(frame)];
   const next = motion.frames[Math.min(motion.frames.length - 1, Math.ceil(frame))];
@@ -415,15 +459,739 @@ function peerPose(pid, x, elevation, z, nowMs) {
     point.map((v, axis) => v + (next[joint][axis] - v) * weight));
   const heel = Math.max(points2d[10][1], points2d[11][1]);
   const rootX = motion.root === 'feet' ? (points2d[10][0] + points2d[11][0]) * .5 : 0;
+  const yaw = motion.turns ? turnAngle(motion.frames, frame) : 0;
   const points = points2d.map(([px, py], joint) => [
     x - (px - rootX) * BODY_SCALE,
     elevation + .05 + (heel - py) * BODY_SCALE,
-    z + DEPTH[joint],
+    z + DEPTH[joint] * Math.cos(yaw) + (joint % 2 ? -.12 : .12) * Math.sin(yaw),
+  ]);
+  return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw };
+}
+
+// ---------------------------------------------------------------------------
+// 开圈 (localhost only): a room-wide session with opt-in members. The opener
+// decides which technique the NPCs perform; members stand on the ring and
+// non-members keep their normal seat.
+// ---------------------------------------------------------------------------
+const circleEnabled = true;
+const circleButton = circleEnabled ? document.createElement('button') : null;
+const dissolveButton = circleEnabled ? document.createElement('button') : null;
+if (circleButton) {
+  circleButton.id = 'wotageiCircle';
+  circleButton.type = 'button';
+  circleButton.setAttribute('aria-pressed', 'false');
+  circleButton.title = '开圈：点一下开圈/加人，长按退出';
+  circleButton.textContent = '开圈';
+  toggle.insertAdjacentElement('afterend', circleButton);
+  dissolveButton.type = 'button';
+  dissolveButton.id = 'wotageiDissolve';
+  dissolveButton.textContent = '解散';
+  dissolveButton.hidden = true;
+  dissolveButton.addEventListener('click', () => {
+    if (window.__inRoom?.()) sendCircle('dissolve');
+    else closeCircle();
+  });
+  circleButton.insertAdjacentElement('afterend', dissolveButton);
+}
+
+const NEUTRAL_POSE = [
+  [-.22, -.95], [.22, -.95], [-.36, -.55], [.36, -.55], [-.42, -.18], [.42, -.18],
+  [-.1, 0], [.1, 0], [-.12, .55], [.12, .55], [-.14, 1.15], [.14, 1.15],
+];
+const CIRCLE_MAX = 19;
+const circle = {
+  on: false, npcs: [], radius: 1.8, center: { x: 0, z: 2.6 },
+  seats: new Map(),
+};
+const session = { active: false, initiator: null, members: new Set(), npcCount: 0 };
+const selfPid = () => window.__myPid || 'me';
+const myName = () => (document.querySelector('#meName')?.value || '有人').trim() || '有人';
+
+const circleCss = document.createElement('style');
+circleCss.textContent = [
+  '#wotageiDissolve[hidden]{display:none}',
+  '#wotageiCircle[aria-pressed="true"]{border-color:#77bbdd;color:#77bbdd;box-shadow:inset 0 -2px #77bbdd}',
+  '#circleInvite{position:fixed;left:50%;top:80px;transform:translateX(-50%);z-index:80;display:none;',
+  'background:rgba(14,10,26,.96);border:1px solid #77bbdd;border-radius:12px;padding:12px 16px;',
+  'color:#eef6ff;font-size:13px;box-shadow:0 10px 30px #0009;text-align:center}',
+  '#circleInvite.show{display:block}',
+  '#circleInvite button{margin:8px 4px 0;padding:6px 14px;border-radius:999px;border:1px solid #475472;',
+  'background:#263149;color:#fff;font:inherit;font-weight:700;cursor:pointer}',
+  '#circleInvite button.primary{background:#ff7890;border-color:#ff7890}',
+].join('');
+document.head.appendChild(circleCss);
+const invite = document.createElement('div');
+invite.id = 'circleInvite';
+invite.innerHTML = '<div id="circleInviteText">有人发起了开圈</div><button class="primary" id="circleJoinBtn" type="button">加入</button><button id="circleIgnoreBtn" type="button">忽略</button>';
+document.body.appendChild(invite);
+
+const NPC_GREY = new THREE.MeshLambertMaterial({ color: 0x9aa3ad });
+function makeNpc(plan) {
+  const rig = window.__makeRig?.({ lite: true });
+  const actors = window.__circleActors;
+  if (!rig || !actors || !window.__scene) return null;
+  const body = [rig.torso, rig.headM, rig.hairM, ...rig.limbs.flatMap(limb =>
+    [limb.thigh, limb.shin, limb.foot, limb.upper, limb.fore, limb.hand, limb.finger])];
+  body.forEach(mesh => { mesh.material = NPC_GREY; });
+  window.__scene.add(...rig.meshes);
+  return {
+    rig, body, state: actors.createState(),
+    phase: (circle.npcs.length * .17) % .5,
+    idlePhase: circle.npcs.length * 2.4,
+    plan, x: plan.x, z: plan.z, facing: -plan.angle, target: null, shown: false,
+  };
+}
+function removeNpc(npc) {
+  if (npc) window.__circleActors?.remove(npc.rig);
+}
+
+function memberOrder() {
+  const initiator = session.initiator || selfPid();
+  const others = [...session.members].filter(pid => pid !== initiator).sort();
+  return [initiator, ...others];
+}
+
+
+const NPC_WALK_SPEED = 4.4;
+const NPC_START_INTERVAL = 240;
+const TAU = Math.PI * 2;
+// Alternate rear, sides, and diagonals. Later passes use nearby lanes, not
+// the same gate, even if several clicks reach the room arbiter together.
+const NPC_GATES = [0, -Math.PI / 2, Math.PI / 2, -2.35, 2.35, -.76, .76];
+const clamp01 = value => Math.min(1, Math.max(0, value));
+const smooth = x => (x = clamp01(x), x * x * (3 - 2 * x));
+const bearing = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
+const ringRadius = slots => Math.min(4, Math.max(1.6, (slots + 2) * .23));
+const ringZ = radius => 1.22 + radius;
+
+function ringPoint(angle, radius, centerZ) {
+  return { x: Math.sin(angle) * radius, z: centerZ + Math.cos(angle) * radius,
+    facing: Math.atan2(-Math.sin(angle), Math.cos(angle)) };
+}
+
+function makeArrival(index, members, at) {
+  const pass = Math.floor(index / NPC_GATES.length);
+  const angle = NPC_GATES[index % NPC_GATES.length] + (pass === 1 ? .27 : pass === 2 ? -.27 : 0);
+  const radius = ringRadius(members + index + 1);
+  const centerZ = ringZ(radius);
+  const seat = ringPoint(angle, radius, centerZ);
+  const approach = ringPoint(angle, radius + 2.65, centerZ);
+  // Start beside the actual seeded grid of spectators. Project the row
+  // outward just as the rendered crowd does when it overlaps the circle.
+  let nearest;
+  let score = Infinity;
+  for (const point of window.__circleCrowdPoints || []) {
+    const { x, z } = spectatorPoint(point.x, point.z, radius);
+    const dot = x * Math.sin(angle) + (z - centerZ) * Math.cos(angle);
+    if (dot < radius + 1.3) continue;
+    const cost = Math.hypot(approach.x - x, approach.z - z);
+    if (cost < score) {
+      score = cost;
+      nearest = { x, z };
+    }
+  }
+  const row = nearest ?? { x: approach.x, z: Math.max(1.04, approach.z) };
+  const x = row.x + Math.cos(angle) * .52;
+  const z = Math.max(1.04, row.z - Math.sin(angle) * .52);
+  const distance = Math.hypot(seat.x - x, seat.z - z);
+  return { at, angle, x, z, distance, finish: at + 1000 * distance / NPC_WALK_SPEED };
+}
+
+function arrivalOpening(plan, now) {
+  // Keep the ring unchanged for the first half of even the shortest route.
+  const lead = Math.min(300, (plan.finish - plan.at) * .5);
+  return smooth(1 - (plan.finish - now) / lead);
+}
+
+
+
+function layoutCircle(now = Date.now()) {
+  if (!session.active) {
+    circle.seats.clear();
+    return;
+  }
+  const members = memberOrder();
+  const walking = roomRound?.walking ?? [];
+  const seated = members.filter(pid => !walking.includes(pid));
+  const arrivals = circle.npcs.map(npc => ({ npc, weight: arrivalOpening(npc.plan, now) }))
+    .filter(seat => seat.weight > 0)
+    .sort((a, b) => a.npc.plan.finish - b.npc.plan.finish);
+  for (const npc of circle.npcs) {
+    npc.target = null;
+    npc.gateAngle = npc.plan.angle;
+  }
+  const order = memberSeats(seated, arrivals);
+  const occupancy = order.reduce((sum, seat) => sum + seat.weight, 0);
+  const radius = ringRadius(occupancy);
+  const centerZ = ringZ(radius);
+  circle.radius = radius;
+  circle.center.z = centerZ;
+  let edge = -.5;
+  circle.seats.clear();
+  for (const seat of order) {
+    const angle = Math.PI + (edge + seat.weight / 2) * TAU / occupancy;
+    edge += seat.weight;
+    if (seat.npc && seat.npc.plan.finish > now) {
+      seat.npc.gateAngle = seat.npc.plan.angle + bearing(angle - seat.npc.plan.angle) * seat.weight;
+    } else {
+      const point = ringPoint(angle, radius, centerZ);
+      if (seat.npc) seat.npc.target = point;
+      else circle.seats.set(seat.pid, point);
+    }
+  }
+  if (walking.length) setWalkingSeats(members, walking, order, occupancy, radius, centerZ);
+}
+
+function memberSeats(members, arrivals) {
+  const order = members.map(pid => ({ pid, weight: 1 }));
+  for (const seat of arrivals) {
+    const phase = (seat.npc.plan.angle - Math.PI + TAU) % TAU;
+    order.splice(1 + Math.floor(phase / TAU * order.length), 0, seat);
+  }
+  return order;
+}
+
+function setWalkingSeats(members, walking, order, occupancy, radius, centerZ) {
+  const offsets = new Map();
+  let edge = -.5;
+  const occupied = order.map(seat => {
+    const angle = (edge + seat.weight / 2) * TAU / occupancy;
+    edge += seat.weight;
+    return angle;
+  });
+  const gaps = occupied.map((angle, index) =>
+    (angle + (occupied[index + 1] ?? (occupied[0] + TAU))) / 2);
+  for (const pid of walking) {
+    const preview = memberSeats(members.filter(player => player === pid || !walking.includes(player)),
+      order.filter(seat => seat.npc));
+    const phase = preview.findIndex(seat => seat.pid === pid) * TAU / preview.length;
+    const nearest = gaps.reduce((best, gap) =>
+      Math.abs(bearing(gap - phase)) < Math.abs(bearing(best - phase)) ? gap : best, gaps[0]);
+    const offset = offsets.get(nearest) ?? 0;
+    offsets.set(nearest, offset + 1);
+    const angle = Math.PI + nearest + (offset % 2 ? 1 : -1) * Math.ceil(offset / 2) * .16;
+    circle.seats.set(pid, { ...ringPoint(angle, radius, centerZ), arriving: true });
+  }
+}
+
+// Models face -Z until their rig is rotated. Use this convention for both
+// their walking direction and their inward facing once on the ring.
+const heading = (dx, dz) => Math.atan2(dx, -dz);
+
+function repositionNpc(npc, target, dt) {
+  const cz = circle.center.z;
+  const radius = Math.hypot(npc.x, npc.z - cz);
+  const angle = Math.atan2(npc.x, npc.z - cz);
+  const toAngle = Math.atan2(target.x, target.z - cz);
+  const turn = bearing(toAngle - angle);
+  const distance = Math.hypot(turn * circle.radius, circle.radius - radius);
+  const step = Math.min(1, dt * 2.6 / Math.max(.32, distance));
+  const next = ringPoint(angle + turn * step, radius + (circle.radius - radius) * step, cz);
+  npc.x = next.x;
+  npc.z = next.z;
+  return distance;
+}
+
+function syncNpcs(target, spawns = [], arrivals = []) {
+  while (circle.npcs.length < target) {
+    const index = circle.npcs.length;
+    const plan = arrivals[index] ?? makeArrival(index, session.members.size, spawns[index] ?? Date.now());
+    const npc = makeNpc(plan);
+    if (!npc) break;
+    circle.npcs.push(npc);
+  }
+  while (circle.npcs.length > target) removeNpc(circle.npcs.pop());
+  layoutCircle();
+}
+
+function idlePose(npc, now) {
+  const t = now / 1000 * .6 + npc.idlePhase;
+  const sway = Math.sin(t) * .11;
+  const bob = Math.sin(t * 1.7 + 1.2) * .045;
+  const points = NEUTRAL_POSE.map(point => [...point]);
+  points[4][0] += sway * 1.3;
+  points[5][0] -= sway * 1.3;
+  points[2][0] += sway * .6;
+  points[3][0] -= sway * .6;
+  points[8][1] += bob;
+  points[9][1] += bob;
+  points[0][1] -= bob;
+  points[1][1] -= bob;
+  return npcPose(points, npc.x, npc.z);
+}
+
+function techniquePoints(npc) {
+  const now = Date.now();
+  const playing = motionFrame(window.__inRoom?.() ? roomRound?.run : localMotion, now);
+  if (!playing) return null;
+  const { motion: { frames, beats }, elapsed } = playing;
+  const total = frames.length;
+  let position = (elapsed + npc.phase) % beats;
+  if (position < 0) position += beats;
+  const frame = position / beats * (total - 1);
+  const first = frames[Math.floor(frame)];
+  const next = frames[Math.min(total - 1, Math.ceil(frame))];
+  const weight = frame % 1;
+  return first.map((point, joint) =>
+    point.map((v, axis) => v + (next[joint][axis] - v) * weight));
+}
+
+function npcPose(points2d, x, z) {
+  const heel = Math.max(points2d[10][1], points2d[11][1]);
+  const points = points2d.map(([px, py], joint) => [
+    x - px * BODY_SCALE, .05 + (heel - py) * BODY_SCALE, z + DEPTH[joint],
   ]);
   return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw: 0 };
 }
 
-window.mygoWotagei = { pose, peerPose, peerAct };
-window.__remote = remoteTechniques;
+
+let lastNpcFrame = 0;
+
+function drawNpcs(now) {
+  const dt = Math.max(0, Math.min(.05, (now - lastNpcFrame) / 1000));
+  lastNpcFrame = now;
+  const wallTime = Date.now();
+  if (circle.npcs.length) layoutCircle(wallTime);
+  for (const npc of circle.npcs) {
+    const { plan } = npc;
+    if (wallTime < plan.at) {
+      npc.rig.meshes.forEach(mesh => { mesh.visible = false; });
+      continue;
+    }
+
+    const entering = wallTime < plan.finish;
+    const gate = ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
+    const progress = clamp01((wallTime - plan.at) / Math.max(1, plan.finish - plan.at));
+    const initial = !npc.shown;
+    let stride = 0;
+    if (entering) {
+      const dx = plan.x + (gate.x - plan.x) * progress - npc.x;
+      const dz = plan.z + (gate.z - plan.z) * progress - npc.z;
+      const distance = Math.hypot(dx, dz);
+      const step = initial || distance < .001 ? 1 : Math.min(1, dt * NPC_WALK_SPEED / distance);
+      npc.x += dx * step;
+      npc.z += dz * step;
+      if (distance > .025) npc.entryHeading = heading(dx, dz);
+      else if (initial) npc.entryHeading = heading(gate.x - plan.x, gate.z - plan.z);
+      stride = Math.sin((wallTime - plan.at) * .021) * Math.min(.27, (1 - progress) * plan.distance);
+    } else {
+      if (initial) {
+        // A viewer joining this circle after the walk sees the occupied seat.
+        npc.x = npc.target.x;
+        npc.z = npc.target.z;
+      } else {
+        const distance = repositionNpc(npc, npc.target, dt);
+        // Small foot movements while the ring closes, with the torso inward.
+        stride = Math.sin((wallTime - plan.at) * .014) * Math.min(.105, distance);
+      }
+    }
+    const facing = entering ? npc.entryHeading
+      : heading(-npc.x, circle.center.z - npc.z);
+    npc.facing = facing;
+    npc.shown = true;
+    npc.body.forEach(mesh => { mesh.visible = true; });
+    const frame = entering ? NEUTRAL_POSE : techniquePoints(npc);
+    const pose = frame && npcPose(frame, npc.x, npc.z);
+    if (entering) {
+      for (let side = 0; side < 2; side++) {
+        const step = stride * (side ? -1 : 1);
+        pose.points[10 + side][2] -= step;
+        pose.points[10 + side][1] += Math.max(0, step) * .52;
+        pose.points[8 + side][2] -= step * .58;
+        pose.points[4 + side][2] += step * .7;
+      }
+    }
+    window.__circleActors.draw(npc, entering ? null : session.initiator, now, dt, pose,
+      () => {
+        const idle = idlePose(npc, now);
+        idle.points[10][1] += Math.max(0, stride) * .35;
+        idle.points[11][1] += Math.max(0, -stride) * .35;
+        return idle;
+      }, initial);
+  }
+}
+
+function circleLabel() {
+  if (!circleButton) return;
+  const member = session.members.has(selfPid());
+  let label = '开圈';
+  if (session.active) {
+    if (session.initiator === selfPid()) label = '加人 ' + session.npcCount;
+    else if (member) label = '圈中';
+    else label = '加入';
+  }
+  dissolveButton.hidden = !session.active || session.initiator !== selfPid();
+  circleButton.textContent = label;
+  circleButton.setAttribute('aria-pressed', String(member));
+  circleButton.title = session.active
+    ? (member ? '长按退出开圈' : '点一下加入开圈')
+    : '点一下开圈，长按退出';
+}
+
+function hideInvite() { invite.classList.remove('show'); }
+function showInvite(name) {
+  document.getElementById('circleInviteText').textContent = (name || '有人') + ' 发起了开圈';
+  invite.classList.add('show');
+}
+
+
+let roomPlayers = [];
+let inRoomRoster = false;
+let roomRound = null;
+let roomReady = false;
+let recoveringRoom = false;
+let roomOnline = new Set();
+const circleIntents = [];
+let intentTimer;
+
+function roomPresence() {
+  if (!circleEnabled) return {};
+  return { round: roomRound, motion: localMotion };
+}
+
+function newerRound(a, b) {
+  return a && (!b || a.rev > b.rev || (a.rev === b.rev && a.by > b.by));
+}
+
+function applyRound(round) {
+  if (!newerRound(round, roomRound)) return;
+  const previousId = roomRound?.id;
+  if (round.id && previousId && previousId !== round.id) closeCircle();
+  roomRound = round;
+  if (!round.id) {
+    closeCircle();
+  } else {
+    session.active = true;
+    session.initiator = round.owner;
+    session.members = new Set(round.members);
+    session.npcCount = npcCount(round.count);
+    circle.on = session.members.has(selfPid());
+    if (circle.on) hideInvite();
+    else if (round.id !== previousId) showInvite(round.name);
+    syncNpcs(session.npcCount, round.spawns, round.arrivals);
+    circleLabel();
+  }
+  window.__syncPres?.();
+  retireCircleIntents();
+  clearTimeout(intentTimer);
+  if (circleIntents.length && roomReady) intentTimer = setTimeout(flushCircleIntent, 0);
+}
+
+function commitRound(state) {
+  const round = { ...state, rev: (roomRound?.rev ?? 0) + 1, by: selfPid() };
+  applyRound(round);
+  broadcast('cstate', { round });
+}
+
+function isAuthority() { return roomReady && !recoveringRoom && roomPlayers[0] === selfPid(); }
+
+function reduceCircle(pid, act) {
+  if (!roomOnline.has(pid)) return;
+  const round = roomRound;
+  if (round?.acks?.includes(act.request)) {
+    if (pid !== selfPid()) broadcast('cstate', { round });
+    return;
+  }
+  const commit = state => commitRound({ ...state, acks: [...(round?.acks ?? []).slice(-31), act.request] });
+  if (act.op === 'open') {
+    if (round?.id || (round?.rev || 0) !== act.rev) return;
+    commit({ id: act.request, owner: pid, name: act.name, members: [pid],
+      count: 0, spawns: [], run: playerMotion(pid), runOwner: pid, baseline: 0 });
+    return;
+  }
+  if (!round?.id || act.id !== round.id) return;
+  if (act.op === 'dissolve' && pid === round.owner) {
+    commit({ id: null });
+  } else if (act.op === 'add' && pid === round.owner && round.count < CIRCLE_MAX) {
+    const now = Date.now();
+    const at = Math.max(now + 115, (round.spawns.at(-1) ?? 0) + NPC_START_INTERVAL);
+    const arrivals = [...(round.arrivals ?? [])];
+    arrivals[round.count] = makeArrival(round.count, round.members.length, at);
+    commit({ ...round, count: round.count + 1, spawns: [...round.spawns, at], arrivals });
+  } else if (act.op === 'join' && !round.members.includes(pid)) {
+    const walking = act.walk ? [...(round.walking ?? []), pid] : round.walking;
+    commit({ ...round, members: [...round.members, pid], walking });
+  } else if (act.op === 'arrived' && round.walking?.includes(pid)) {
+    commit({ ...round, walking: round.walking.filter(member => member !== pid) });
+  } else if (act.op === 'leave' && round.members.includes(pid)) {
+    reconcileMembers(round.members.filter(member => member !== pid), commit);
+  } else if (act.request && ['join', 'leave', 'arrived', 'add'].includes(act.op)) {
+    commit(round);
+  }
+}
+
+function reconcileMembers(members, commit = commitRound) {
+  const round = roomRound;
+  const ordered = roomPlayers.filter(pid => members.includes(pid));
+  if (!ordered.length) {
+    commit({ id: null });
+    return;
+  }
+  const owner = ordered.includes(round.owner) ? round.owner : ordered[0];
+  const baseline = owner === round.owner ? round.baseline : playerMotion(owner)?.at ?? 0;
+  const walking = round.walking?.filter(pid => pid !== owner && ordered.includes(pid));
+  commit({ ...round, members: ordered, owner, baseline, walking });
+}
+
+function roomRoster(entries) {
+  if (!circleEnabled || !entries.some(entry => entry.pid === selfPid())) return;
+  if (!inRoomRoster && !roomRound && session.active) closeCircle();
+  inRoomRoster = true;
+  const hadRoster = roomReady;
+  roomReady = true;
+  const previouslyOnline = roomOnline;
+  roomPlayers = entries.map(entry => entry.pid);
+  roomOnline = new Set(entries.filter(entry => entry.online !== false).map(entry => entry.pid));
+  let latest = roomRound;
+  for (const { round, online } of entries) {
+    if (online !== false && newerRound(round, latest)) latest = round;
+  }
+  if (latest !== roomRound) applyRound(latest);
+  const resumed = recoveringRoom && (entries.length === 1 ||
+    entries.some(entry => entry.pid !== selfPid() && entry.online !== false && entry.round));
+  if (resumed) recoveringRoom = false;
+  for (const { pid, motion } of entries) {
+    if (pid !== selfPid()) rememberMotion(pid, motion);
+  }
+  for (const pid of remoteTechniques.keys()) {
+    if (!roomPlayers.includes(pid)) remoteTechniques.delete(pid);
+  }
+  if (isAuthority() && roomRound?.id) {
+    const survivors = roomRound.members.filter(pid => roomPlayers.includes(pid));
+    if (survivors.length !== roomRound.members.length) reconcileMembers(survivors);
+    else acceptCircleMotion(roomRound.owner, playerMotion(roomRound.owner));
+  }
+  if (roomOnline.size > 1 && [...roomOnline].some(pid => pid !== selfPid() && !previouslyOnline.has(pid))) {
+    broadcast('creq', {});
+  }
+  if (!hadRoster || resumed) {
+    flushCircleIntent();
+  } else if (roomOnline.has(roomPlayers[0]) && circleIntents.length && !intentTimer) {
+    flushCircleIntent();
+  }
+}
+
+function roomDisconnected() {
+  roomReady = false;
+  recoveringRoom = !!roomRound;
+  clearTimeout(intentTimer);
+  intentTimer = undefined;
+  roomOnline.clear();
+}
+
+function leaveRoom() {
+  if (session.active && session.members.has(selfPid())) leaveCircle();
+  closeCircle();
+  roomRound = null;
+  roomPlayers = [];
+  roomDisconnected();
+  circleIntents.length = 0;
+  inRoomRoster = false;
+  remoteTechniques.clear();
+}
+
+function npcCount(value) {
+  return Math.min(CIRCLE_MAX, Math.max(0, Math.trunc(Number(value)) || 0));
+}
+
+
+function retireCircleIntents() {
+  while (circleIntents.length) {
+    const act = circleIntents[0];
+    const round = roomRound;
+    if (!round?.acks?.includes(act.request) &&
+        (act.op === 'open' ? !round?.id :
+          act.id === round?.id && (!['add', 'dissolve'].includes(act.op) || round.owner === selfPid()))) break;
+    circleIntents.shift();
+  }
+}
+
+function flushCircleIntent() {
+  clearTimeout(intentTimer);
+  intentTimer = undefined;
+  retireCircleIntents();
+  const act = circleIntents[0];
+  if (!act || !roomReady || recoveringRoom || !roomOnline.has(roomPlayers[0])) return;
+  if (act.op === 'open') act.rev = roomRound?.rev ?? 0;
+  const rev = roomRound?.rev ?? 0;
+  if (isAuthority()) reduceCircle(selfPid(), act);
+  else broadcast('cintent', act);
+  // A commit will drive the next intent via applyRound. Resend the same ID
+  // if its acknowledgement was lost, including after a socket reconnect.
+  if ((roomRound?.rev ?? 0) === rev) intentTimer = setTimeout(flushCircleIntent, 500);
+}
+
+function sendCircle(op) {
+  if (op !== 'add' && circleIntents.some(intent => intent.op === op)) return;
+  circleIntents.push({ op, id: roomRound?.id, name: op === 'open' ? myName() : undefined,
+    walk: op === 'join', request: crypto.randomUUID() });
+  if (circleIntents.length === 1) flushCircleIntent();
+}
+
+function arriveCircle(pid) {
+  if (pid === selfPid() && roomRound?.walking?.includes(pid)) sendCircle('arrived');
+}
+
+function openCircle() {
+  if (session.active) return;
+  if (window.__inRoom?.()) {
+    sendCircle('open');
+    return;
+  }
+  session.active = true;
+  session.initiator = selfPid();
+  session.members = new Set([selfPid()]);
+  circle.on = true;
+  syncNpcs(0);
+  circleLabel();
+}
+
+function addNpc() {
+  if (!session.active || session.initiator !== selfPid() || session.npcCount >= CIRCLE_MAX) return;
+  if (window.__inRoom?.()) sendCircle('add');
+  else {
+    const previous = circle.npcs.at(-1)?.plan.at ?? 0;
+    const arrival = makeArrival(session.npcCount, session.members.size, Math.max(Date.now() + 115, previous + NPC_START_INTERVAL));
+    session.npcCount += 1;
+    syncNpcs(session.npcCount, [], [...circle.npcs.map(npc => npc.plan), arrival]);
+    circleLabel();
+  }
+}
+
+function joinCircle() {
+  if (!session.active) return;
+  hideInvite();
+  sendCircle('join');
+}
+
+function leaveCircle() {
+  if (!session.active) return;
+  if (window.__inRoom?.()) sendCircle('leave');
+  else closeCircle();
+}
+
+function closeCircle() {
+  session.active = false;
+  session.initiator = null;
+  session.members.clear();
+  session.npcCount = 0;
+  circle.on = false;
+  syncNpcs(0);
+  hideInvite();
+  circleLabel();
+}
+
+function playerMotion(pid) {
+  return pid === selfPid() ? localMotion : remoteTechniques.get(pid);
+}
+
+function acceptCircleMotion(pid, motion) {
+  if (!isAuthority() || !roomRound?.id || roomRound.owner !== pid || !motion) return;
+  // Motion versions are comparable only within a player. On handoff, ignore
+  // the successor's last state until they send a new transition.
+  const previous = roomRound.runOwner === pid ? roomRound.run?.at : 0;
+  if (motion.at <= Math.max(previous || 0, roomRound.baseline || 0)) return;
+  commitRound({ ...roomRound, run: motion, runOwner: pid });
+}
+
+document.getElementById('circleJoinBtn').addEventListener('click', joinCircle);
+document.getElementById('circleIgnoreBtn').addEventListener('click', hideInvite);
+
+let circlePressAt = 0;
+if (circleButton) {
+  circleLabel();
+  circleButton.addEventListener('pointerdown', event => {
+    event.preventDefault();
+    circlePressAt = performance.now();
+  });
+  circleButton.addEventListener('pointerup', () => {
+    const held = performance.now() - circlePressAt;
+    if (held >= 600) {
+      if (session.active && session.members.has(selfPid())) leaveCircle();
+      return;
+    }
+    if (!session.active) openCircle();
+    else if (session.initiator === selfPid()) addNpc();
+    else if (!session.members.has(selfPid())) joinCircle();
+  });
+}
+
+
+function spectatorPoint(x, z, radius) {
+  const centerZ = ringZ(radius);
+  const dz = z - centerZ;
+  const distance = Math.hypot(x, dz);
+  const scale = Math.max(1, (radius + .78 + distance * .32) / Math.max(.01, distance));
+  return { x: x * scale, z: Math.max(1.04, centerZ + dz * scale) };
+}
+
+
+function crowdPlace(point, now) {
+  if (point.front) return point;
+  if (!session.active && point.circleX === undefined) return point;
+  const base = session.active ? spectatorPoint(point.x, point.z, circle.radius) : point;
+  point.circleX ??= point.x;
+  point.circleZ ??= point.z;
+  point.circleX += (base.x - point.circleX) * .32;
+  point.circleZ += (base.z - point.circleZ) * .32;
+  if (!session.active && Math.hypot(point.circleX - point.x, point.circleZ - point.z) < .008) {
+    point.circleX = point.circleZ = undefined;
+    return point;
+  }
+  let x = point.circleX, z = point.circleZ;
+  for (const npc of circle.npcs) {
+    const { plan } = npc;
+    if (now < plan.at - 140 || now > plan.finish + 300) continue;
+    const target = npc.target ?? ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
+    const dx = target.x - plan.x, dz = target.z - plan.z;
+    const length = Math.hypot(dx, dz) || 1;
+    const sideX = dz / length, sideZ = -dx / length;
+    const along = clamp01(((x - plan.x) * dx + (z - plan.z) * dz) / (length * length));
+    const gapX = x - (plan.x + dx * along), gapZ = z - (plan.z + dz * along);
+    if (Math.hypot(gapX, gapZ) >= .75) continue;
+    const side = gapX * sideX + gapZ * sideZ;
+    const reached = now - plan.at - along * (plan.finish - plan.at);
+    const opening = smooth((reached + 340) / 185) * (1 - smooth((reached - 130) / 170));
+    let sign = side < 0 ? -1 : 1;
+    let shift = .75 - Math.abs(side);
+    if (z + sideZ * shift * sign < 1.04) {
+      sign = -sign;
+      shift = .75 + Math.abs(side);
+    }
+    x += sideX * shift * sign * opening;
+    z += sideZ * shift * sign * opening;
+  }
+  return { x, z: Math.max(1.04, z) };
+}
+
+let circleCameraActive = false;
+function beforeRender(camera, defaultFov, now) {
+  if (!circleEnabled) return;
+  drawNpcs(now);
+  if (session.active) {
+    const radius = circle.radius;
+    camera.up.set(0, 1, 0);
+    camera.position.set(circle.center.x, 4.2 + radius * 1.1, circle.center.z + radius + 3.4);
+    if (camera.fov !== 55) {
+      camera.fov = 55;
+      camera.updateProjectionMatrix();
+    }
+    camera.lookAt(circle.center.x, .7, circle.center.z - radius * .55);
+  } else if (circleCameraActive) {
+    camera.fov = defaultFov;
+    camera.updateProjectionMatrix();
+  }
+  circleCameraActive = session.active;
+}
+
+function circleSeat(pid) {
+  return circle.seats.get(pid);
+}
+
+function circleCenter() { return session.active ? circle.center : null; }
+
+window.__circle = circle;
+window.__session = session;
+window.mygoWotagei = { pose, peerPose, peerAct, circleSeat, circleCenter, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
 updateActions();
 ensurePoses();
