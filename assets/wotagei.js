@@ -10,15 +10,24 @@ const toggle = document.querySelector('#wotageiToggle');
 const actions = document.querySelector('#wotageiActions');
 const more = document.querySelector('#wotageiMore');
 const extras = document.querySelector('#wotageiExtras');
+const oad = document.querySelector('#wotageiOad');
 const hint = document.querySelector('#wotageiBpmHint');
 const tempo = document.querySelector('#wotageiTempo');
 const beats = document.querySelector('#wotageiBeats');
 const status = document.querySelector('#wotageiStatus');
+// OAD is one button that walks four 2-beat slices. Keeping the slice ids in
+// `names` also keeps addExtraButtons() from adding them to the + menu.
+const OAD_IDS = ['extra-oad-l1', 'extra-oad-r1', 'extra-oad-l2', 'extra-oad-r2'];
+const INTERRUPT_TECHNIQUES = new Set(['extra-抢不到包', ...OAD_IDS]);
 const names = {
   raisnake: ['雷蛇', '雷蛇'],
   longmao: ['龙茅', '龍茅'],
   muramasa: ['村正', '村正'],
   romance: ['罗曼斯', 'ロマンス'],
+  'extra-oad-l1': ['OAD 左', 'OAD 左'],
+  'extra-oad-r1': ['OAD 右', 'OAD 右'],
+  'extra-oad-l2': ['OAD 左', 'OAD 左'],
+  'extra-oad-r2': ['OAD 右', 'OAD 右'],
 };
 let poses;
 let loading;
@@ -88,6 +97,7 @@ function updateActions() {
   tempo.title = ja ? '振り・指差し・ジャンプで BPM 測定／押すとリセット' : '挥棒、指推或跳跃测 BPM，点此清空打拍记录';
   tempo.textContent = bpm + ' BPM';
   beats.value = active ? active.beats + ' 拍' : '— 拍';
+  oad?.setAttribute('aria-pressed', String(OAD_IDS.includes(active?.id)));
   if (loadFailed) setStatus(ja ? '読込失敗・開き直して再試行' : '动作加载失败，重新打开可重试');
   else if (requested) setStatus(ja ? '読み込み中' : '加载中');
   else if (queued) setStatus((ja ? '次 ' : '接 ') + name(queued));
@@ -201,6 +211,20 @@ function interruptTechnique(id) {
   lastUpdate = now;
   queued = undefined;
   start(id);
+  publishMotion();
+  updateActions();
+}
+
+// A clap only stops the art: no new technique starts and no queue is kept.
+function interrupt() {
+  if (!active && !queued && !requested) return;
+  const now = performance.now();
+  active = undefined;
+  queued = undefined;
+  requested = undefined;
+  elapsedBeats = 0;
+  lastUpdate = now;
+  if (!circleEnabled) broadcast('wote', {});
   publishMotion();
   updateActions();
 }
@@ -341,7 +365,10 @@ actions.addEventListener('click', event => {
     interruptTechnique(id);
   } else {
     lastTechniqueTap = { id, at: now };
-    selectTechnique(id);
+    // OAD slices and 抢不到包 replace whatever is playing; the four common
+    // techniques keep the existing queue-only behaviour.
+    if (INTERRUPT_TECHNIQUES.has(id) && active && active.id !== id) interruptTechnique(id);
+    else selectTechnique(id);
   }
 });
 more.addEventListener('click', () => showExtras(extras.hidden));
@@ -351,6 +378,17 @@ toggle.addEventListener('click', () => {
   if (actions.hidden) showExtras(false);
   else ensurePoses();
 });
+// Each OAD press walks one slice (左/右/左/右): it cuts in over another art,
+// and while OAD is already playing the next slice queues behind the current one.
+let oadSlice = 0;
+function pressOad() {
+  const id = OAD_IDS[oadSlice];
+  oadSlice = (oadSlice + 1) % OAD_IDS.length;
+  // Only cut in over another art; during OAD the next slice queues behind it.
+  if (active && !OAD_IDS.includes(active.id)) interruptTechnique(id);
+  else selectTechnique(id);
+}
+oad?.addEventListener('click', pressOad);
 // Tap the BPM label to measure by hand; press and drag sideways to adjust it.
 let tempoDrag = null;
 function setTempoValue(value) {
@@ -475,7 +513,7 @@ if (circleButton) {
   circleButton.setAttribute('aria-pressed', 'false');
   circleButton.title = '开圈：点一下开圈/加人，长按退出';
   circleButton.textContent = '开圈';
-  toggle.insertAdjacentElement('afterend', circleButton);
+  (document.querySelector('#wotageiOad') || toggle).insertAdjacentElement('afterend', circleButton);
   dissolveButton.type = 'button';
   dissolveButton.id = 'wotageiDissolve';
   dissolveButton.textContent = '解散';
@@ -1184,6 +1222,6 @@ function circleCenter() { return session.active ? circle.center : null; }
 
 window.__circle = circle;
 window.__session = session;
-window.mygoWotagei = { tapBeat: acceptTap, pose, peerPose, peerAct, circleSeat, circleCenter, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
+window.mygoWotagei = { tapBeat: acceptTap, interrupt, pose, peerPose, peerAct, circleSeat, circleCenter, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
 updateActions();
 ensurePoses();
