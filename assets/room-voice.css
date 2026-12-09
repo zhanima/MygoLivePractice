@@ -1,0 +1,214 @@
+.roomVoiceStrip[hidden],
+.roomVoiceStrip [hidden] {
+  display: none;
+}
+
+.roomVoiceStrip {
+  flex: none;
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(119, 187, 221, .16);
+  background: rgba(8, 19, 35, .56);
+}
+
+.roomVoiceControls,
+.roomVoiceActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.roomVoiceButton,
+.roomVoiceClose {
+  align-items: center;
+  border: 1px solid #385168;
+  border-radius: 6px;
+  background: #142236;
+  color: #d9eaff;
+  cursor: pointer;
+  font: inherit;
+  line-height: 1.25;
+}
+
+.roomVoiceButton {
+  min-height: 28px;
+  padding: 4px 8px;
+}
+
+.roomVoiceButton[aria-pressed="true"] {
+  border-color: #78d5ef;
+  background: #153950;
+  color: #d1f5ff;
+}
+
+.roomVoiceButton[aria-pressed="false"] {
+  color: #aac1d9;
+}
+
+.roomVoiceButton:hover:not(:disabled),
+.roomVoiceClose:hover {
+  border-color: #78d5ef;
+}
+
+.roomVoiceButton:focus-visible,
+.roomVoiceClose:focus-visible {
+  outline: 2px solid #78d5ef;
+  outline-offset: 2px;
+}
+
+.roomVoiceButton:disabled,
+#chatFoot :disabled,
+#chatQuick :disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+
+.roomVoiceStatus {
+  color: #ffcca9;
+  font-size: 11px;
+  line-height: 1.3;
+  margin-top: 4px;
+}
+
+.roomVoiceDialog {
+  box-sizing: border-box;
+  width: min(380px, calc(100% - 24px));
+  max-height: min(480px, calc(100% - 24px));
+  padding: 0;
+  overflow: hidden;
+  color: #eef5ff;
+  background: #0f1b2c;
+  border: 1px solid #486780;
+  border-radius: 12px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, .52);
+  font: 13px var(--body, sans-serif);
+}
+
+.roomVoiceDialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.roomVoiceDialog.moderation {
+  width: min(530px, calc(100% - 24px));
+}
+
+.roomVoiceDialog::backdrop {
+  background: rgba(4, 9, 19, .64);
+}
+
+.roomVoiceDialogHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  background: #15273b;
+  border-bottom: 1px solid #324a61;
+}
+
+.roomVoiceDialogHead h2 {
+  font: inherit;
+  font-weight: 700;
+  margin: 0;
+}
+
+.roomVoiceDialog > .roomVoiceStatus {
+  padding: 0 12px;
+}
+
+.roomVoiceClose {
+  min-width: 32px;
+  min-height: 32px;
+  font-size: 18px;
+}
+
+.roomVoiceList {
+  margin: 0;
+  padding: 0 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.roomVoiceList li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid #273d51;
+}
+
+.roomVoiceList li:last-child {
+  border-bottom: 0;
+}
+
+.roomVoiceName {
+  display: flex;
+  flex: 1 1 110px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.roomVoiceName i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: #77bbdd;
+}
+
+.roomVoiceName small {
+  flex: none;
+  color: #abc8de;
+}
+
+.roomVoiceButton.danger {
+  border-color: #895363;
+  color: #ffc5cd;
+}
+
+.roomVoiceButton.danger:hover {
+  border-color: #ffc5cd;
+  background: #482331;
+}
+
+.roomVoiceList .roomVoiceEmpty {
+  display: block;
+  padding: 14px 0;
+  color: #abc8de;
+}
+
+@media (pointer: coarse) {
+  .roomVoiceButton {
+    min-height: 34px;
+  }
+}
+
+@media (max-width: 720px) {
+  #bar {
+    top: 40px;
+    padding-right: 10px;
+  }
+
+  #bar .grp {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .sheet {
+    top: 142px;
+  }
+}
+
+@media (max-width: 350px) {
+  #bar .grp {
+    gap: 4px;
+  }
+
+  #bar .b {
+    padding-inline: 6px;
+  }
+}

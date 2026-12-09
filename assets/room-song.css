@@ -1,0 +1,103 @@
+#bgmPanel .bgmPicker {
+  display: grid;
+  gap: 5px;
+}
+
+#bgmPanel .bgmPickerButton {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  text-align: start;
+}
+
+#bgmSelectedLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#bgmPanel .bgmPickerButton::after {
+  content: "";
+  flex: 0 0 6px;
+  height: 6px;
+  margin: 0 2px 3px;
+  border-bottom: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+  transform: rotate(45deg);
+}
+
+#bgmPanel .bgmPickerButton[aria-expanded="true"] {
+  color: var(--cy);
+  border-color: var(--cy);
+}
+
+#bgmPanel .bgmPickerButton[aria-expanded="true"]::after {
+  margin-bottom: -3px;
+  transform: rotate(225deg);
+}
+
+#bgmPanel .bgmPickerButton:disabled::after {
+  display: none;
+}
+
+#bgmPanel .bgmOptions {
+  max-height: min(40dvh, 232px);
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0c1424;
+  scrollbar-color: var(--cy) transparent;
+}
+
+#bgmPanel .bgmPickerButton:focus-visible,
+#bgmPanel .bgmOptions:focus-visible {
+  outline: 2px solid var(--cy);
+  outline-offset: 2px;
+}
+
+#bgmPanel .bgmOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+#bgmPanel .bgmOption::before {
+  content: "";
+  flex: 0 0 4px;
+  height: 13px;
+  border-radius: 3px;
+}
+
+#bgmPanel .bgmOption[aria-selected="true"] {
+  color: var(--cy);
+  font-weight: 700;
+}
+
+#bgmPanel .bgmOption[aria-selected="true"]::before {
+  background: var(--cy);
+}
+
+#bgmPanel .bgmOption.active,
+#bgmPanel .bgmOption:hover {
+  background: #172940;
+}
+
+#bgmPanel :is(.bgmOptions, #bgmLocalFiles, #bgmTransport, #bgmPrimaryRow, #bgmGo, #bgmListen)[hidden] {
+  display: none;
+}
+
+#bgmListen {
+  width: 100%;
+  justify-content: center;
+}
