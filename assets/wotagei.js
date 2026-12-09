@@ -302,28 +302,33 @@ function turnAngle(frames, frame) {
   return Math.acos(Math.max(-1, Math.min(1, width / .32)));
 }
 
-// Preserve each joint's projected trajectory. The lower ankle anchors the plane;
-// only the Indian dance uses an estimated yaw to orient the stage rig.
-function pose(now, playerX, elevation, playerZ) {
-  advance(now);
-  if (!active) return null;
-  const { frames, beats: length, turns } = active;
-  const frame = elapsedBeats / length * (frames.length - 1);
+// Resolve the anchor before the seated avatar is rotated around its circle position.
+function projectPose(points2d, x, elevation, z, root, yaw = 0) {
+  const heel = Math.max(points2d[10][1], points2d[11][1]);
+  const rootX = root === 'feet' ? (points2d[10][0] + points2d[11][0]) * .5 : 0;
+  const cosYaw = Math.cos(yaw), sinYaw = Math.sin(yaw);
+  const points = points2d.map(([px, py], joint) => [
+    x - (px - rootX) * BODY_SCALE,
+    elevation + .05 + (heel - py) * BODY_SCALE,
+    z + DEPTH[joint] * cosYaw + (joint % 2 ? -.12 : .12) * sinYaw,
+  ]);
+  return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw };
+}
+
+function techniquePose(motion, elapsed, x, elevation, z, turns = motion.turns) {
+  const { frames, beats, root } = motion;
+  const frame = elapsed / beats * (frames.length - 1);
   const first = frames[Math.floor(frame)], next = frames[Math.ceil(frame)];
   const weight = frame % 1;
   const points2d = first.map((point, joint) =>
     point.map((v, axis) => v + (next[joint][axis] - v) * weight));
   const yaw = turns ? turnAngle(frames, frame) : 0;
-  const heel = Math.max(points2d[10][1], points2d[11][1]);
-  // Weight shifts with planted feet: root the body on the ankles so the torso
-  // sways instead of the feet sliding sideways across the stage.
-  const rootX = active.root === 'feet' ? (points2d[10][0] + points2d[11][0]) * .5 : 0;
-  const points = points2d.map(([x, y], joint) => [
-    playerX - (x - rootX) * BODY_SCALE,
-    elevation + .05 + (heel - y) * BODY_SCALE,
-    playerZ + DEPTH[joint] * Math.cos(yaw) + (joint % 2 ? -.12 : .12) * Math.sin(yaw),
-  ]);
-  return {points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw};
+  return projectPose(points2d, x, elevation, z, root, yaw);
+}
+
+function pose(now, x, elevation, z) {
+  advance(now);
+  return active ? techniquePose(active, elapsedBeats, x, elevation, z) : null;
 }
 
 actions.addEventListener('click', event => {
@@ -451,25 +456,9 @@ function motionFrame(state, now) {
   return motion && elapsed < motion.beats ? { motion, elapsed } : null;
 }
 
-function peerPose(pid, x, elevation, z, nowMs) {
+function peerPose(pid, x, elevation, z) {
   const playing = motionFrame(remoteTechniques.get(pid), Date.now());
-  if (!playing) return null;
-  const { motion, elapsed } = playing;
-  const frame = elapsed / motion.beats * (motion.frames.length - 1);
-  const first = motion.frames[Math.floor(frame)];
-  const next = motion.frames[Math.min(motion.frames.length - 1, Math.ceil(frame))];
-  const weight = frame % 1;
-  const points2d = first.map((point, joint) =>
-    point.map((v, axis) => v + (next[joint][axis] - v) * weight));
-  const heel = Math.max(points2d[10][1], points2d[11][1]);
-  const rootX = motion.root === 'feet' ? (points2d[10][0] + points2d[11][0]) * .5 : 0;
-  const yaw = motion.turns ? turnAngle(motion.frames, frame) : 0;
-  const points = points2d.map(([px, py], joint) => [
-    x - (px - rootX) * BODY_SCALE,
-    elevation + .05 + (heel - py) * BODY_SCALE,
-    z + DEPTH[joint] * Math.cos(yaw) + (joint % 2 ? -.12 : .12) * Math.sin(yaw),
-  ]);
-  return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw };
+  return playing ? techniquePose(playing.motion, playing.elapsed, x, elevation, z) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -721,31 +710,17 @@ function idlePose(npc, now) {
   points[9][1] += bob;
   points[0][1] -= bob;
   points[1][1] -= bob;
-  return npcPose(points, npc.x, npc.z);
+  return projectPose(points, npc.x, 0, npc.z);
 }
 
-function techniquePoints(npc, playing) {
+function npcTechniquePose(npc, playing) {
   if (!playing) return null;
-  const { motion: { frames, beats }, elapsed } = playing;
-  const total = frames.length;
-  let position = (elapsed + npc.phase) % beats;
-  if (position < 0) position += beats;
-  const frame = position / beats * (total - 1);
-  const first = frames[Math.floor(frame)];
-  const next = frames[Math.min(total - 1, Math.ceil(frame))];
-  const weight = frame % 1;
-  return first.map((point, joint) =>
-    point.map((v, axis) => v + (next[joint][axis] - v) * weight));
+  const { motion, elapsed } = playing;
+  let position = (elapsed + npc.phase) % motion.beats;
+  if (position < 0) position += motion.beats;
+  // The circle still controls the NPC’s facing, independent of the recorded yaw.
+  return techniquePose(motion, position, npc.x, 0, npc.z, false);
 }
-
-function npcPose(points2d, x, z) {
-  const heel = Math.max(points2d[10][1], points2d[11][1]);
-  const points = points2d.map(([px, py], joint) => [
-    x - px * BODY_SCALE, .05 + (heel - py) * BODY_SCALE, z + DEPTH[joint],
-  ]);
-  return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw: 0 };
-}
-
 
 let lastNpcFrame = 0;
 
@@ -794,8 +769,9 @@ function drawNpcs(now) {
     npc.facing = facing;
     npc.shown = true;
     npc.body.forEach(mesh => { mesh.visible = true; });
-    const frame = entering ? NEUTRAL_POSE : techniquePoints(npc, playing);
-    const pose = frame && npcPose(frame, npc.x, npc.z);
+    const pose = entering
+      ? projectPose(NEUTRAL_POSE, npc.x, 0, npc.z)
+      : npcTechniquePose(npc, playing);
     if (entering) {
       for (let side = 0; side < 2; side++) {
         const step = stride * (side ? -1 : 1);
