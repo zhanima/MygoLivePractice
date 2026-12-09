@@ -1386,7 +1386,10 @@ function pe(){
 function stepAvatarSeat(state, rig, pid, normalX, normalZ, dt){
   const seat=window.mygoWotagei?.circleSeat(pid);
   const returning=rig.hadCircleSeat&&!seat;
+  if(seat&&!rig.hadCircleSeat)rig.enteringCircle=true;
+  if(!seat)rig.enteringCircle=false;
   rig.hadCircleSeat=!!seat||returning;
+  let facing=seat?.facing??0;
   if(seat||returning){
     const dx=(seat?.x??normalX)-state.x,dz=(seat?.z??normalZ)-state.z;
     const distance=Math.hypot(dx,dz);
@@ -1394,22 +1397,28 @@ function stepAvatarSeat(state, rig, pid, normalX, normalZ, dt){
     state.x+=dx*step;
     state.z+=dz*step;
     if(returning&&distance<.01)rig.hadCircleSeat=false;
+    if(rig.enteringCircle&&distance<.28)rig.enteringCircle=false;
+    const center=seat&&window.mygoWotagei?.circleCenter();
+    if(rig.enteringCircle)facing=Math.atan2(dx,-dz);
+    else if(center)facing=Math.atan2(center.x-state.x,state.z-center.z);
   }else{
     const blend=Math.min(1,dt*6);
     state.x+=(normalX-state.x)*blend;
     state.z+=(normalZ-state.z)*blend;
   }
-  faceAvatarSeat(state,rig,seat?.facing??0,dt,!!seat);
+  faceAvatarSeat(state,rig,facing,dt,!!seat);
 }
-function faceAvatarSeat(state,rig,targetFacing,dt,makeRoot=true){
+function faceAvatarSeat(state,rig,targetFacing,dt,makeRoot=true,initial=false){
   if(makeRoot&&!rig.circleRoot){
     rig.circleRoot=new THREE.Group();
     P.add(rig.circleRoot);
     rig.circleRoot.add(...rig.meshes);
   }
   if(rig.circleRoot){
-    const delta=targetFacing-(rig.circleFacing??0);
-    rig.circleFacing=(rig.circleFacing??0)+Math.atan2(Math.sin(delta),Math.cos(delta))*Math.min(1,dt*7);
+    if(initial)rig.circleFacing=targetFacing;
+    const from=rig.circleFacing??0, delta=targetFacing-from;
+    const next=from+Math.atan2(Math.sin(delta),Math.cos(delta))*Math.min(1,dt*10);
+    rig.circleFacing=Math.atan2(Math.sin(next),Math.cos(next));
     const facing=rig.circleFacing, c=Math.cos(facing), s=Math.sin(facing);
     // The rig writes positions in stage coordinates. Rotate the group around its
     // current anchor, without changing the coordinates that animation writes each frame.
@@ -1426,14 +1435,14 @@ const circleActionFields=[
 const noCircleActions=Ci();
 window.__circleActors={
   createState:Ci,
-  draw(npc,pid,now,dt,pose,idlePose){
+  draw(npc,pid,now,dt,pose,idlePose,initial){
     const state=npc.state,rig=npc.rig;
     const leader=(pid===u.myPid?n:u.peers.get(pid)?.S)||noCircleActions;
     for(const field of circleActionFields)state[field]=leader[field]??noCircleActions[field];
     state.x=npc.x;state.z=npc.z;
     const moving=Math.max(state.ug,state.fg,state.cl,state.swVL,state.swVR,state.hiL,state.hiR,state.ul,state.ur)>.05;
     rig.circlePose=pose??(moving?null:idlePose?.());
-    faceAvatarSeat(state,rig,npc.facing,dt);
+    faceAvatarSeat(state,rig,npc.facing,dt,true,initial);
     ea(now/1000,state,rig);
   },
   remove:Yn
@@ -2686,6 +2695,6 @@ function Ui(t,e,a){
 </script>
 
 <script>if(/^https?:/.test(location.protocol)){const s=document.createElement("script");s.defer=!0;s.src="https://events.vercount.one/js";document.body.appendChild(s)}</script>
-<script type="module" src="./circle.js?v=33"></script>
+<script type="module" src="./circle.js?v=34"></script>
 </body>
 </html>

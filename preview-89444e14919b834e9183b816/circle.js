@@ -530,7 +530,7 @@ function makeNpc(plan) {
     rig, body, state: actors.createState(),
     phase: (circle.npcs.length * .17) % .5,
     idlePhase: circle.npcs.length * 2.4,
-    plan, x: plan.x, z: plan.z, facing: -plan.angle, target: null, arrived: false,
+    plan, x: plan.x, z: plan.z, facing: -plan.angle, target: null, shown: false,
   };
 }
 function removeNpc(npc) {
@@ -595,52 +595,87 @@ function arrivalOpening(plan, now) {
   return smooth(1 - (plan.finish - now) / lead);
 }
 
+
 function layoutCircle(now = Date.now()) {
   if (!session.active) {
     circle.seats.clear();
     return;
   }
-  const members = memberOrder();
-  let incoming = 0;
-  const seats = members.map((pid, index) => ({ pid, angle: Math.PI + index * TAU / members.length,
-    weight: 1, gap: 0 }));
+  const order = memberOrder().map(pid => ({ pid }));
+  const arrived = circle.npcs.filter(npc => npc.plan.finish <= now)
+    .sort((a, b) => a.plan.finish - b.plan.finish);
+  for (const npc of arrived) {
+    // Insert into the interval the NPC actually entered. Reconstructing this
+    // order from shared arrival times also gives late viewers the same circle.
+    const phase = (npc.plan.angle - Math.PI + TAU) % TAU;
+    order.splice(1 + Math.floor(phase / TAU * order.length), 0, { npc });
+  }
+
+  let approaching = 0;
+  const seats = order.map((seat, index) => ({
+    ...seat, angle: Math.PI + index * TAU / order.length, weight: 1,
+  }));
   for (const npc of circle.npcs) {
     const { plan } = npc;
+    if (plan.finish <= now) continue;
+    npc.target = null;
     const weight = arrivalOpening(plan, now);
-    incoming += weight;
-    if (weight > 0) seats.push({ npc, angle: plan.angle, weight,
-      gap: .30 * weight * (1 - smooth((now - plan.finish) / 280)) });
-    else npc.target = null;
+    if (weight <= 0) continue;
+    approaching += weight;
+    seats.push({ npc, angle: plan.angle, weight, entering: true });
   }
-  const radius = ringRadius(members.length + incoming);
+
+  const radius = ringRadius(order.length + approaching);
   const centerZ = ringZ(radius);
   circle.radius = radius;
   circle.center.z = centerZ;
-  // Relax adjacent seats only. An approaching NPC is anchored at its gate;
-  // the adjacent occupants slide to either side and relax after it seats.
-  for (const seat of seats) seat.angle = (seat.angle + TAU) % TAU;
-  seats.sort((a, b) => a.angle - b.angle);
-  if (seats.length > 1) {
-    for (let i = 0; i < 8; i++) {
-      for (let j = 0; j < seats.length; j++) {
-        const left = seats[j], right = seats[(j + 1) % seats.length];
-        const distance = right.angle - left.angle + (j === seats.length - 1 ? TAU : 0);
-        const minimum = (.66 * Math.min(left.weight, right.weight) + Math.max(left.gap, right.gap)) / radius;
-        if (distance >= minimum) continue;
-        const movableLeft = left.npc && now < left.npc.plan.finish ? .18 : 1;
-        const movableRight = right.npc && now < right.npc.plan.finish ? .18 : 1;
-        const shift = (minimum - distance) / (movableLeft + movableRight);
-        left.angle -= shift * movableLeft;
-        right.angle += shift * movableRight;
-      }
-    }
-  }
+  if (approaching) yieldAtEntrances(seats, radius);
+
   circle.seats.clear();
   for (const seat of seats) {
+    if (seat.entering) continue;
     const point = ringPoint(seat.angle, radius, centerZ);
     if (seat.npc) seat.npc.target = point;
     else circle.seats.set(seat.pid, point);
   }
+}
+
+function yieldAtEntrances(seats, radius) {
+  for (const seat of seats) seat.angle = (seat.angle + TAU) % TAU;
+  seats.sort((a, b) => a.angle - b.angle);
+  for (let iteration = 0; iteration < 8; iteration++) {
+    for (let index = 0; index < seats.length; index++) {
+      const left = seats[index], right = seats[(index + 1) % seats.length];
+      const distance = right.angle - left.angle + (index === seats.length - 1 ? TAU : 0);
+      const opening = left.entering ? left.weight : right.entering ? right.weight : 0;
+      const minimum = opening ? .94 * opening / radius : .66 / radius;
+      if (distance >= minimum) continue;
+      // A walker keeps its entrance angle. Its immediate neighbours yield.
+      const leftMove = Number(!left.entering), rightMove = Number(!right.entering);
+      if (!leftMove && !rightMove) continue;
+      const shift = (minimum - distance) / (leftMove + rightMove);
+      left.angle -= shift * leftMove;
+      right.angle += shift * rightMove;
+    }
+  }
+}
+
+// Models face -Z until their rig is rotated. Use this convention for both
+// their walking direction and their inward facing once on the ring.
+const heading = (dx, dz) => Math.atan2(dx, -dz);
+
+function repositionNpc(npc, target, dt) {
+  const cz = circle.center.z;
+  const radius = Math.hypot(npc.x, npc.z - cz);
+  const angle = Math.atan2(npc.x, npc.z - cz);
+  const toAngle = Math.atan2(target.x, target.z - cz);
+  const turn = bearing(toAngle - angle);
+  const distance = Math.hypot(turn * circle.radius, circle.radius - radius);
+  const step = Math.min(1, dt * 2.6 / Math.max(.32, distance));
+  const next = ringPoint(angle + turn * step, radius + (circle.radius - radius) * step, cz);
+  npc.x = next.x;
+  npc.z = next.z;
+  return distance;
 }
 
 function syncNpcs(target, spawns = [], arrivals = []) {
@@ -697,6 +732,7 @@ function npcPose(points2d, x, z) {
 
 
 let lastNpcFrame = 0;
+
 function drawNpcs(now) {
   const dt = Math.max(0, Math.min(.05, (now - lastNpcFrame) / 1000));
   lastNpcFrame = now;
@@ -708,41 +744,50 @@ function drawNpcs(now) {
       npc.rig.meshes.forEach(mesh => { mesh.visible = false; });
       continue;
     }
+
+    const entering = wallTime < plan.finish;
+    const gate = ringPoint(plan.angle, circle.radius, circle.center.z);
     const progress = clamp01((wallTime - plan.at) / Math.max(1, plan.finish - plan.at));
-    const target = npc.target ?? ringPoint(plan.angle, circle.radius, circle.center.z);
-    const dx = target.x - npc.x, dz = target.z - npc.z;
-    const remaining = Math.hypot(dx, dz);
-    const walking = progress < 1 || npc.arrived && remaining > .025;
-    if (!npc.arrived) {
-      npc.x = plan.x + (target.x - plan.x) * progress;
-      npc.z = plan.z + (target.z - plan.z) * progress;
-      if (progress === 1) npc.arrived = true;
-    } else if (walking) {
-      const step = Math.min(1, dt * 2.6 / remaining);
-      npc.x += dx * step;
-      npc.z += dz * step;
-    }
-    const facing = walking && progress < .92
-      ? Math.atan2(npc.x - target.x, target.z - npc.z)
-      : walking && remaining > .35 ? Math.atan2(-dx, dz) : target.facing;
-    npc.facing += bearing(facing - npc.facing) * Math.min(1, dt * 12);
-    npc.body.forEach(mesh => { mesh.visible = true; });
-    const frame = walking ? NEUTRAL_POSE : techniquePoints(npc);
-    const pose = frame && npcPose(frame, npc.x, npc.z);
-    if (walking) {
-      const gait = progress < 1 ? .021 : .014;
-      const distance = progress < 1 ? (1 - progress) * plan.distance : remaining;
-      const stride = Math.sin((wallTime - plan.at) * gait) * Math.min(.27, distance);
-      for (let side = 0; side < 2; side++) {
-        const step = stride * (side ? -1 : 1);
-        pose.points[10 + side][2] += step;
-        pose.points[10 + side][1] += Math.max(0, step) * .52;
-        pose.points[8 + side][2] += step * .58;
-        pose.points[4 + side][2] -= step * .7;
+    const initial = !npc.shown;
+    let stride = 0;
+    if (entering) {
+      npc.x = plan.x + (gate.x - plan.x) * progress;
+      npc.z = plan.z + (gate.z - plan.z) * progress;
+      stride = Math.sin((wallTime - plan.at) * .021) * Math.min(.27, (1 - progress) * plan.distance);
+    } else {
+      if (initial) {
+        // A viewer joining this circle after the walk sees the occupied seat.
+        npc.x = npc.target.x;
+        npc.z = npc.target.z;
+      } else {
+        const distance = repositionNpc(npc, npc.target, dt);
+        // Small foot movements while the ring closes, with the torso inward.
+        stride = Math.sin((wallTime - plan.at) * .014) * Math.min(.105, distance);
       }
     }
-    window.__circleActors.draw(npc, walking ? null : session.initiator, now, dt, pose,
-      () => idlePose(npc, now));
+    const facing = entering ? heading(gate.x - plan.x, gate.z - plan.z)
+      : heading(-npc.x, circle.center.z - npc.z);
+    npc.facing = facing;
+    npc.shown = true;
+    npc.body.forEach(mesh => { mesh.visible = true; });
+    const frame = entering ? NEUTRAL_POSE : techniquePoints(npc);
+    const pose = frame && npcPose(frame, npc.x, npc.z);
+    if (entering) {
+      for (let side = 0; side < 2; side++) {
+        const step = stride * (side ? -1 : 1);
+        pose.points[10 + side][2] -= step;
+        pose.points[10 + side][1] += Math.max(0, step) * .52;
+        pose.points[8 + side][2] -= step * .58;
+        pose.points[4 + side][2] += step * .7;
+      }
+    }
+    window.__circleActors.draw(npc, entering ? null : session.initiator, now, dt, pose,
+      () => {
+        const idle = idlePose(npc, now);
+        idle.points[10][1] += Math.max(0, stride) * .35;
+        idle.points[11][1] += Math.max(0, -stride) * .35;
+        return idle;
+      }, initial);
   }
 }
 
@@ -1063,6 +1108,8 @@ function circleSeat(pid) {
   return circle.seats.get(pid);
 }
 
-window.mygoWotagei = { pose, peerPose, peerAct, circleSeat, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
+function circleCenter() { return session.active ? circle.center : null; }
+
+window.mygoWotagei = { pose, peerPose, peerAct, circleSeat, circleCenter, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom };
 updateActions();
 ensurePoses();
