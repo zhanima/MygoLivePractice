@@ -69,6 +69,36 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         await self.send(ws, "phoenix", "heartbeat", {}, ref)
         await self.assert_reply(ws, "phoenix", ref)
 
+    async def test_circle_action_and_late_join_snapshot(self):
+        host, guest = await self.connect(), await self.connect()
+        motion = {"id": "raisnake", "at": 3100, "start": 3000, "bpm": 140, "circleId": "round-1"}
+        round_state = {
+            "id": "round-1", "rev": 1, "by": "phost", "owner": "phost", "name": "Host",
+            "members": ["phost"], "count": 1, "spawns": [3000], "acks": ["open-1"],
+            "arrivals": [{"at": 3000, "angle": 1, "x": 1, "z": 4, "distance": 2, "finish": 3500}],
+            "run": motion, "runOwner": "phost", "baseline": 0,
+        }
+        for ws, player in ((host, "phost"), (guest, "pguest")):
+            config = {"config": {"presence": {"key": player}}, "capabilities": ["circle_v1"]}
+            await self.send(ws, ROOM, "phx_join", config, "1")
+            reply = await self.next_event(ws, "phx_reply", ROOM)
+            self.assertIn("circle_v1", reply["payload"]["response"]["capabilities"])
+            room_meta = {"motion": motion, "round": round_state} if player == "phost" else {}
+            await self.send(ws, ROOM, "presence", {
+                "event": "track", "payload": {"pid": player, "n": player, **room_meta},
+            }, "2")
+            state = await self.next_event(ws, "presence_state", ROOM)
+            self.assertEqual(state["payload"]["phost"]["metas"][0]["round"], round_state)
+            if player == "pguest":
+                await self.next_event(host, "presence_state", ROOM)
+
+        cut = {**motion, "id": "romance", "at": 3200, "start": 3200}
+        await self.send(host, ROOM, "broadcast", {
+            "event": "act", "payload": {"k": "wmotion", "motion": cut},
+        }, "3")
+        action = await self.next_event(guest, "broadcast", ROOM)
+        self.assertEqual(action["payload"]["payload"], {"k": "wmotion", "motion": cut, "f": "phost"})
+
     async def test_static_page_and_health(self):
         async with self.client.get("/") as response:
             self.assertEqual(response.status, 200)

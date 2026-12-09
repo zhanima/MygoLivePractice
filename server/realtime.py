@@ -28,7 +28,69 @@ ACTION_BATCH_MIN_PLAYERS = 32
 ACTION_BATCH_WINDOW = 0.004
 READ_BURST = 16
 WRITE_BURST = 8
-CAPABILITIES = frozenset({"action_batch", "roster_delta", MEDIA_CAPABILITY, VOICE_CAPABILITY})
+CIRCLE_CAPABILITY = "circle_v1"
+CAPABILITIES = frozenset({"action_batch", "roster_delta", MEDIA_CAPABILITY, VOICE_CAPABILITY, CIRCLE_CAPABILITY})
+
+def _number(value):
+    return type(value) in (int, float) and abs(value) < 2**53
+
+
+def _identifier(value):
+    return isinstance(value, str) and 0 < len(value) <= 80
+
+
+def _motion(value):
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) - {"at", "start", "bpm", "id", "next", "circleId"}:
+        return False
+    return (
+        all(_number(value.get(key)) for key in ("at", "start", "bpm"))
+        and 45 <= value["bpm"] <= 300
+        and all(value.get(key) is None or _identifier(value[key]) for key in ("id", "next", "circleId"))
+    )
+
+
+def _circle_round(value):
+    if value is None:
+        return True
+    if not isinstance(value, dict) or type(value.get("rev")) is not int or not _number(value["rev"]):
+        return False
+    if not _identifier(value.get("by")):
+        return False
+    fields = {"id", "rev", "by", "acks"}
+    acks = value.get("acks", [])
+    if not isinstance(acks, list) or len(acks) > 32 or not all(map(_identifier, acks)):
+        return False
+    if value.get("id") is None:
+        return set(value) <= fields
+
+    fields |= {"owner", "name", "members", "count", "spawns", "arrivals", "run", "runOwner", "baseline", "walking"}
+    if set(value) - fields or not all(_identifier(value.get(key)) for key in ("id", "owner", "name", "runOwner")):
+        return False
+    for key in ("members", "walking"):
+        members = value.get(key, [])
+        if not isinstance(members, list) or len(members) > MAX_CONNECTIONS or not all(map(_identifier, members)):
+            return False
+    count, spawns, arrivals = value.get("count"), value.get("spawns"), value.get("arrivals", [])
+    if type(count) is not int or not 0 <= count <= 19 or not isinstance(spawns, list):
+        return False
+    if len(spawns) != count or not all(map(_number, spawns)) or not isinstance(arrivals, list) or len(arrivals) > count:
+        return False
+    keys = {"at", "angle", "x", "z", "distance", "finish"}
+    return (
+        all(isinstance(plan, dict) and set(plan) == keys and all(map(_number, plan.values())) for plan in arrivals)
+        and _motion(value.get("run"))
+        and _number(value.get("baseline"))
+    )
+
+
+def _valid_action(data, capabilities):
+    slots = {"wmotion": ("motion", _motion), "cstate": ("round", _circle_round), "crecover": ("round", _circle_round)}
+    if CIRCLE_CAPABILITY not in capabilities or data.get("k") not in slots:
+        return _scalar_fields(data)
+    key, validate = slots[data["k"]]
+    return key in data and validate(data[key]) and _scalar_fields({k: v for k, v in data.items() if k != key})
 
 
 def _same_origin(request: web.Request) -> bool:
@@ -86,8 +148,16 @@ def _scalar_fields(data: dict) -> bool:
     )
 
 
-def _valid_presence(data: dict) -> bool:
-    return _scalar_fields(data) and len(json.dumps(data)) <= MAX_PRESENCE_BYTES
+def _valid_presence(data: dict, capabilities: frozenset[str]) -> bool:
+    if CIRCLE_CAPABILITY not in capabilities:
+        return _scalar_fields(data) and len(json.dumps(data)) <= MAX_PRESENCE_BYTES
+    metadata = {k: v for k, v in data.items() if k not in {"round", "motion"}}
+    return (
+        _scalar_fields(metadata)
+        and len(json.dumps(metadata)) <= MAX_PRESENCE_BYTES
+        and _circle_round(data.get("round"))
+        and _motion(data.get("motion"))
+    )
 
 
 def _reply(
@@ -373,7 +443,7 @@ class RoomRelay:
         if event == "presence" and payload.get("event") == "track":
             presence = {key: value for key, value in data.items() if key != "rv"}
             presence["pid"] = pid
-            if _valid_presence(presence) and peer.presence != presence:
+            if _valid_presence(presence, peer.capabilities) and peer.presence != presence:
                 first_track = peer.presence is None
                 peer.presence = presence
                 if first_track:
@@ -386,7 +456,7 @@ class RoomRelay:
                     self._publish_media(topic, room, new_peer=new_peer)
         elif event == "broadcast" and payload.get("event") == "act" and peer.presence is not None:
             action = data.get("k")
-            if isinstance(action, str) and 0 < len(action) <= 16 and _scalar_fields(data):
+            if isinstance(action, str) and 0 < len(action) <= 16 and _valid_action(data, peer.capabilities):
                 if action == "vs":
                     reason = self._set_media(topic, pid, peer, {"kind": "video", "media": {
                         "type": "vod", "bv": data.get("bv"), "p": data.get("p", 1),

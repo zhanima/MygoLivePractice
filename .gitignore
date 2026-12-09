@@ -2,3 +2,6 @@
 更新歌单.command
 update_playlist.py
 assets/wotagei-local-poses.json
+
+.venv/
+__pycache__/

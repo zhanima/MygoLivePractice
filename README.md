@@ -32,3 +32,15 @@
 ### 托管
 
 站点由 GitHub Pages 从 main 分支根目录发布。
+
+### Optional room relay
+
+The default page uses the existing room connection. To try the optional same-origin relay locally, use Python 3.12 and run:
+
+```sh
+python -m pip install -r requirements.txt
+python -m server.app --host 127.0.0.1 --port 8890
+python -m unittest discover -s tests
+```
+
+Open `http://127.0.0.1:8890/?relay=local` in each client. Invites generated in this mode preserve the relay parameter. The local lobby lists only active rooms on that relay. It supports host-controlled BGM and Bilibili video, local video playback controls, optional voice, and client-side circle state. Voice requires separate browser permission to transmit from a microphone. Bilibili playback depends on the availability and embedding permissions of the original media.
