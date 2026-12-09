@@ -401,7 +401,8 @@ function publishMotion() {
   localMotion = { at: motionVersion = Math.max(motionVersion + 1, now),
     id: active?.id || null,
     start: now - elapsedBeats * 60_000 / bpm, bpm,
-    next: active ? queued : undefined };
+    next: active ? queued : undefined,
+    circleId: roomRound?.owner === selfPid() ? roomRound.id : undefined };
   if (!circleEnabled) return;
   if (window.__inRoom?.()) broadcast('wmotion', { motion: localMotion });
   acceptCircleMotion(selfPid(), localMotion);
@@ -720,9 +721,7 @@ function idlePose(npc, now) {
   return npcPose(points, npc.x, npc.z);
 }
 
-function techniquePoints(npc) {
-  const now = Date.now();
-  const playing = motionFrame(window.__inRoom?.() ? roomRound?.run : localMotion, now);
+function techniquePoints(npc, playing) {
   if (!playing) return null;
   const { motion: { frames, beats }, elapsed } = playing;
   const total = frames.length;
@@ -750,8 +749,10 @@ let lastNpcFrame = 0;
 function drawNpcs(now) {
   const dt = Math.max(0, Math.min(.05, (now - lastNpcFrame) / 1000));
   lastNpcFrame = now;
+  if (!circle.npcs.length) return;
   const wallTime = Date.now();
-  if (circle.npcs.length) layoutCircle(wallTime);
+  const playing = motionFrame(window.__inRoom?.() ? circleMotion() : localMotion, wallTime);
+  layoutCircle(wallTime);
   for (const npc of circle.npcs) {
     const { plan } = npc;
     if (wallTime < plan.at) {
@@ -790,7 +791,7 @@ function drawNpcs(now) {
     npc.facing = facing;
     npc.shown = true;
     npc.body.forEach(mesh => { mesh.visible = true; });
-    const frame = entering ? NEUTRAL_POSE : techniquePoints(npc);
+    const frame = entering ? NEUTRAL_POSE : techniquePoints(npc, playing);
     const pose = frame && npcPose(frame, npc.x, npc.z);
     if (entering) {
       for (let side = 0; side < 2; side++) {
@@ -1085,12 +1086,24 @@ function playerMotion(pid) {
   return pid === selfPid() ? localMotion : remoteTechniques.get(pid);
 }
 
+function newerOwnerMotion(round, motion) {
+  if (!round?.id || motion?.circleId !== round.id) return false;
+  // Versions only compare within a player. After handoff, the successor
+  // must publish a fresh transition while they own this circle.
+  const previous = round.runOwner === round.owner ? round.run?.at ?? 0 : 0;
+  return motion.at > Math.max(previous, round.baseline ?? 0);
+}
+
+function circleMotion() {
+  if (!roomRound?.id) return null;
+  // Play the leader's transition as soon as it arrives. The room snapshot
+  // remains the fallback for late joiners, reconnects and ownership handoff.
+  const direct = playerMotion(roomRound.owner);
+  return newerOwnerMotion(roomRound, direct) ? direct : roomRound.run;
+}
+
 function acceptCircleMotion(pid, motion) {
-  if (!isAuthority() || !roomRound?.id || roomRound.owner !== pid || !motion) return;
-  // Motion versions are comparable only within a player. On handoff, ignore
-  // the successor's last state until they send a new transition.
-  const previous = roomRound.runOwner === pid ? roomRound.run?.at : 0;
-  if (motion.at <= Math.max(previous || 0, roomRound.baseline || 0)) return;
+  if (!isAuthority() || roomRound?.owner !== pid || !newerOwnerMotion(roomRound, motion)) return;
   commitRound({ ...roomRound, run: motion, runOwner: pid });
 }
 
