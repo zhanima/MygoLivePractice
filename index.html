@@ -1169,6 +1169,19 @@ function _stepUoState(s,e,isLocal){
   }
 }ie.aim=ae;const{torso:$i,headM:We,hairM:ni,limbs:ai,hip:ii,chest:Fn,pen:oi}=ie,jn=x(0,0,-1),Jn=x(0,0,0),N=x(0,0,0),Re=x(0,0,0),Ce=x(0,0,0),Vn=x(0,0,0),Wn=x(0,0,0),Xn=x(0,0,0),qn=x(0,0,0),$n=x(0,0,0),Zn=[Z(yt(.05),I(1446940)),Z(yt(.05),I(1446940))];audience.add(...Zn);Zn.forEach(t=>t.visible=!1);const Qn=4,ta=8.5,si=32,ri=12.5,n={tate:!1,tatePend:!1,tateT0:0,bob:0,pump:0,gl:0,gr:0,gLh:!1,gRh:!1,gLk:!1,gRk:!1,lock:!1,lockT:1/0,launchT:0,relT:null,lastHold:1/0,y:0,z:Ft,vy:0,ground:!0,crouch:0,buf:-9,held:!1,auto:!1,pl:0,pr:0,wL:!1,wR:!1,ul:0,ur:0,rL:!1,rR:!1,swTL:-9,swTR:-9,swDL:.42,swDR:.42,swVL:0,swVR:0,hiL:0,hiR:0,hiHL:!1,hiHR:!1,hiStL:0,hiStR:0,hiQL:!1,hiQR:!1,hiTL:-9,hiTR:-9,hiRL:-9,hiRR:-9,hiUL:0,hiUR:0,hiPL:0,hiPR:0,power:1,init:null,initT:0,arch:0,amp:1,dur:.6,charge:0,shake:0,shakeOn:!1,armUp:!1,kc:0,wave:!1,pen:!1,itemL:0,itemR:0,uoLit:0,oshiI:2,wBack:!1,grip:1,wLift:!1,lift:0,kata:!1,kataV:0,kataPh:0,kataEnd:0,kataT:-9,kg:0,hbT:-9,hbH:!1,hbSt:0,hbP:!1,hbA:0,ai:!1,clap:!1,clT:-9,clD:.19,clGap:1,clHit:-9,uo:!1,uoV:0,uoPh:0,uoT:-9,uoType:"ex",uoSt:0,uoCrkT:0,uoCrkW:0,uoIgn:!1,uoAge:-1,uoBri:0,uoWantSpin:!1,uoRev:0,uoSeg:0,uoDriftA:0,uoDriftC:0,uoDriftY:0,uoDriftZ:0,uoDriftR:1,uoDriftOx:0,uoDriftOy:0,uoDriftOz:0,uoWalkA:0,uoWalkC:0,uoWalkY:0,uoWalkZ:0,uoWalkR:0,uoWalkOx:0,uoWalkOy:0,uoWalkOz:0,fan:!1,fanV:0,fanPh:0,fanT:-9,fanHold:.34,prSt:0,prPh:0,prEnd:0,prV:0,prT:-9,prW:0,prAng:0,aa:0,cl:0,clGap:1,ug:0,fg:0,x:0,bamiI:3,bamiX:0,bamiZ:Ft,wSit:!1,sit:0,peek:0,kickOn:!1,kickT:null,kickHit:-9,ku:-1,kshake:0};let T=!1;const oe=[];
 const poseBendAxis=new THREE.Vector3();
+function attachSpatialShoulder(torso,chest,limb){
+  const rotation=torso.quaternion;
+  const local=limb.S.clone().sub(chest).applyQuaternion(rotation.clone().invert());
+  const radius=torso.geometry.parameters.radiusTop;
+  const xRadius=.90*radius*torso.scale.x;
+  const zRadius=.90*radius*torso.scale.z;
+  const distance=Math.max(1,Math.hypot(local.x/xRadius,local.z/zRadius));
+  local.set(local.x/distance,-.045,local.z/distance);
+  const offset=local.applyQuaternion(rotation).add(chest).sub(limb.S);
+  limb.S.add(offset);
+  limb.E.add(offset);
+  limb.W.add(offset);
+}
 function bendPoseJoint(joint,pivot,axis,angle){
   const [x,y,z]=pivot;
   joint.x-=x;joint.y-=y;joint.z-=z;
@@ -4316,19 +4329,6 @@ function Ui(t,e,a){
   ["fullscreenchange", "webkitfullscreenchange", "mozfullscreenchange", "MSFullscreenChange"].forEach(ev => document.addEventListener(ev, onFsChange));
   window.addEventListener("langchange", updFs);
   updFs();
-function attachSpatialShoulder(torso,chest,limb){
-  const rotation=torso.quaternion;
-  const local=limb.S.clone().sub(chest).applyQuaternion(rotation.clone().invert());
-  const radius=torso.geometry.parameters.radiusTop;
-  const xRadius=.90*radius*torso.scale.x;
-  const zRadius=.90*radius*torso.scale.z;
-  const distance=Math.max(1,Math.hypot(local.x/xRadius,local.z/zRadius));
-  local.set(local.x/distance,-.045,local.z/distance);
-  const offset=local.applyQuaternion(rotation).add(chest).sub(limb.S);
-  limb.S.add(offset);
-  limb.E.add(offset);
-  limb.W.add(offset);
-}
 })();
 </script>
 
