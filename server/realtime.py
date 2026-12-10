@@ -37,7 +37,46 @@ CAPABILITIES = frozenset(
 CIRCLE_MAX = 19
 CIRCLE_ACK_LIMIT = 32
 CIRCLE_REQUEST_MEMORY = 128
-CIRCLE_OPS = frozenset({"open", "join", "arrived", "leave", "add", "dissolve"})
+CIRCLE_OPS = frozenset({"open", "join", "arrived", "leave", "add", "dissolve", "swayStart", "swayTap", "swayJoin", "swayLeave", "swayStop"})
+SWAY_BASE_SPEED = 5.2
+SWAY_MIN_SPEED = 4.6
+SWAY_MAX_SPEED = 14.5
+SWAY_SLOW_AFTER = .68
+SWAY_MAX_QUEUE = math.tau * 3
+
+def _sway_segment(speed, seconds, drag):
+    braking = min(seconds, max(0, math.log(speed / SWAY_MIN_SPEED) / drag))
+    return (speed * -math.expm1(-drag * braking) / drag + SWAY_MIN_SPEED * (seconds - braking),
+            max(SWAY_MIN_SPEED, speed * math.exp(-drag * braking)))
+
+def _sway_sample(sway, now):
+    dt = max(0, (now - sway["tick"]) / 1000)
+    p1, v1 = _sway_segment(sway["speed"], min(dt, SWAY_SLOW_AFTER), .42)
+    p2, v2 = _sway_segment(v1, max(0, dt - SWAY_SLOW_AFTER), 2.2)
+    return sway["phase"] + p1 + p2, v2
+
+def _sway_tap(sway, pid, now):
+    if not sway:
+        at = now + 100
+        out = {"owner": pid, "at": at, "tick": at, "lastTap": now, "phase": 0,
+               "speed": SWAY_BASE_SPEED, "end": math.tau, "yes": [pid], "arrivals": []}
+    else:
+        phase, speed = _sway_sample(sway, now)
+        dt = (now - sway["lastTap"]) / 1000
+        target = min(SWAY_MAX_SPEED, max(SWAY_MIN_SPEED, 1.85 / max(.13, dt) + 1.2)) if dt < 1.3 else 5.6
+        speed = min(SWAY_MAX_SPEED, speed * .5 + target * .5 + .45)
+        end = min(phase + SWAY_MAX_QUEUE, max(sway["end"], math.ceil((phase + math.tau * 1.1) / math.tau) * math.tau))
+        out = {**sway, "tick": max(now,sway["at"]), "lastTap": now, "phase": phase,
+               "speed": speed, "end": end}
+    lo, hi = 0, (out["end"] - out["phase"]) / SWAY_MIN_SPEED + .01
+    for _ in range(24):
+        mid = (lo + hi) / 2
+        if _sway_sample(out, out["tick"] + mid * 1000)[0] < out["end"]:
+            lo = mid
+        else:
+            hi = mid
+    out["until"] = out["tick"] + hi * 1000
+    return out
 CIRCLE_DENY_REASONS = frozenset({
     "circle_exists", "stale_circle", "not_owner", "not_member", "circle_full", "invalid_intent",
 })
@@ -67,6 +106,22 @@ def _motion(value):
     )
 
 
+def _circle_sway(value):
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) != {"owner", "at", "until", "tick", "lastTap", "phase", "speed", "end", "yes", "arrivals"}:
+        return False
+    return (
+        _identifier(value["owner"])
+        and all(_number(value[key]) for key in ("at", "until", "tick", "lastTap", "phase", "speed", "end"))
+        and value["at"] <= value["tick"] < value["until"] <= value["tick"] + 4500
+        and SWAY_MIN_SPEED <= value["speed"] <= SWAY_MAX_SPEED
+        and 0 <= value["phase"] < value["end"]
+        and all(isinstance(value[key], list) and len(value[key]) <= MAX_CONNECTIONS
+                and all(map(_identifier, value[key])) for key in ("yes", "arrivals"))
+    )
+
+
 def _circle_round(value):
     if value is None:
         return True
@@ -81,13 +136,15 @@ def _circle_round(value):
     if value.get("id") is None:
         return set(value) <= fields
 
-    fields |= {"owner", "name", "members", "count", "spawns", "arrivals", "run", "runOwner", "baseline", "walking"}
+    fields |= {"owner", "name", "members", "count", "spawns", "arrivals", "run", "runOwner", "baseline", "walking", "sway"}
     if set(value) - fields or not all(_identifier(value.get(key)) for key in ("id", "owner", "name", "runOwner")):
         return False
     for key in ("members", "walking"):
         members = value.get(key, [])
         if not isinstance(members, list) or len(members) > MAX_CONNECTIONS or not all(map(_identifier, members)):
             return False
+    if not _circle_sway(value.get("sway")):
+        return False
     count, spawns, arrivals = value.get("count"), value.get("spawns"), value.get("arrivals", [])
     if type(count) is not int or not 0 <= count <= 19 or not isinstance(spawns, list):
         return False
@@ -511,6 +568,12 @@ class RoomRelay:
             self._circle_close(topic, room, request)
             return
         updated = {**round_state, "members": members, "walking": walking}
+        sway = round_state.get("sway")
+        if sway is not None:
+            updated["sway"] = (
+                {**sway, **{key: [m for m in sway[key] if m in members] for key in ("yes", "arrivals")}}
+                if sway["owner"] in members else None
+            )
         if round_state.get("owner") not in members:
             owner = self._circle_next_owner(room, members)
             room.circle.last_motion_src_at = -math.inf
@@ -548,7 +611,7 @@ class RoomRelay:
     def _circle_intent(self, topic: str, room: _Room, peer: _Peer, pid: str, act: dict) -> None:
         request = act.get("request")
         op = act.get("op")
-        if not _identifier(request) or op not in CIRCLE_OPS:
+        if not _identifier(request) or not isinstance(op, str) or op not in CIRCLE_OPS:
             self._circle_deny(topic, room, peer, "invalid_intent", request)
             return
         if request in room.circle.requests:
@@ -585,6 +648,25 @@ class RoomRelay:
             self._circle_deny(topic, room, peer, "stale_circle", request)
             return
         members = list(round_state.get("members") or [])
+        if op.startswith("sway"):
+            if pid not in members or pid in (round_state.get("walking") or []):
+                self._circle_deny(topic, room, peer, "not_member", request)
+                return
+            sway = round_state.get("sway")
+            now = now_ms()
+            if sway and sway["until"] <= now:
+                sway = None
+            if op in {"swayStart","swayTap"} and (not sway or sway["owner"] == pid):
+                sway = _sway_tap(sway, pid, now)
+            elif sway:
+                if op == "swayStop" and sway["owner"] == pid:
+                    sway = None
+                elif op == "swayJoin" and pid not in sway["yes"]:
+                    sway = {**sway, "yes": [*sway["yes"], pid]}
+                elif op == "swayLeave" and sway["owner"] != pid:
+                    sway = {**sway, "yes": [m for m in sway["yes"] if m != pid]}
+            self._circle_commit(topic, room, {**round_state, "sway": sway}, request)
+            return
         if op == "add":
             if round_state.get("owner") != pid:
                 self._circle_deny(topic, room, peer, "not_owner", request)
@@ -627,7 +709,12 @@ class RoomRelay:
             walking = list(round_state.get("walking") or [])
             if act.get("walk") is True and pid not in walking:
                 walking.append(pid)
-            self._circle_commit(topic, room, {**round_state, "members": [*members, pid], "walking": walking}, request)
+            sway = round_state.get("sway")
+            if sway and sway["until"] > now_ms():
+                sway = {**sway, "yes": [*sway["yes"], pid], "arrivals": [*sway["arrivals"], pid]}
+            self._circle_commit(topic, room, {
+                **round_state, "members": [*members, pid], "walking": walking, "sway": sway,
+            }, request)
             return
         if op == "arrived":
             if pid not in members:

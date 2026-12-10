@@ -590,9 +590,10 @@ const NEUTRAL_POSE = [
 const CIRCLE_MAX = 19;
 const circle = {
   on: false, npcs: [], radius: 1.8, center: { x: 0, z: 2.6 },
-  seats: new Map(),
+  seats: new Map(), swayActors: new Map(), swayApproach: new Map(), seatedCount: 0,
 };
 const session = { active: false, initiator: null, members: new Set(), npcCount: 0 };
+let soloSway = null;
 const selfPid = () => window.__myPid || 'me';
 const myName = () => (document.querySelector('#meName')?.value || '有人').trim() || '有人';
 
@@ -624,7 +625,7 @@ function makeNpc(plan) {
   body.forEach(mesh => { mesh.material = NPC_GREY; });
   window.__scene.add(...rig.meshes);
   return {
-    rig, body, state: actors.createState(),
+    rig, body, state: actors.createState(), key: "@npc:" + circle.npcs.length,
     phase: (circle.npcs.length * .17) % .5,
     idlePhase: circle.npcs.length * 2.4,
     plan, x: plan.x, z: plan.z, facing: -plan.angle, target: null, shown: false,
@@ -700,6 +701,9 @@ function arrivalOpening(plan, now) {
 function layoutCircle(now = Date.now()) {
   if (!session.active) {
     circle.seats.clear();
+    circle.swayActors.clear();
+    circle.swayApproach.clear();
+    circle.seatedCount = 0;
     return;
   }
   const members = memberOrder();
@@ -732,6 +736,140 @@ function layoutCircle(now = Date.now()) {
     }
   }
   if (walking.length) setWalkingSeats(members, walking, order, occupancy, radius, centerZ);
+  updateCircleSway(order.filter(seat => !seat.npc || seat.npc.plan.finish <= now), now);
+}
+
+function liveSway(now = Date.now()) {
+  const sway = window.__inRoom?.() ? roomRound?.sway : soloSway;
+  return sway && now < sway.until && session.members.has(sway.owner) ? sway : null;
+}
+
+function swayId(seat) { return seat.npc?.key ?? seat.pid; }
+
+function swaySegment(speed, dt, drag) {
+  const t = Math.min(dt, Math.max(0, Math.log(speed/4.6)/drag));
+  return [speed * -Math.expm1(-drag*t)/drag + 4.6*(dt-t), Math.max(4.6,speed*Math.exp(-drag*t))];
+}
+
+function sampleSway(sway, now) {
+  const dt=Math.max(0,(now-sway.tick)/1000);
+  const [a,v]=swaySegment(sway.speed,Math.min(.68,dt),.42);
+  const [b,speed]=swaySegment(v,Math.max(0,dt-.68),2.2);
+  return {phase:sway.phase+a+b,speed};
+}
+
+function tapSoloSway(sway,id,now) {
+  let next;
+  if(!sway){
+    next={owner:id,at:now,tick:now,lastTap:now,phase:0,speed:5.2,end:TAU,yes:[id],arrivals:[]};
+  } else {
+    const {phase,speed}=sampleSway(sway,now), dt=(now-sway.lastTap)/1000;
+    const goal=dt<1.3?Math.min(14.5,Math.max(4.6,1.85/Math.max(.13,dt)+1.2)):5.6;
+    next={...sway,tick:now,lastTap:now,phase,
+      speed:Math.min(14.5,speed*.5+goal*.5+.45),
+      end:Math.min(phase+TAU*3,Math.max(sway.end,Math.ceil((phase+TAU*1.1)/TAU)*TAU))};
+  }
+  let lo=0, hi=(next.end-next.phase)/4.6+.01;
+  for(let i=0;i<24;i++){
+    const mid=(lo+hi)/2;
+    if(sampleSway(next,now+1000*mid).phase<next.end)lo=mid;
+    else hi=mid;
+  }
+  return {...next,until:now+hi*1000};
+}
+
+function swayChain(ordered,sway,agreed,isArrival) {
+  const before=ordered.filter(seat=>!isArrival(seat));
+  const anchor=before.findIndex(seat=>seat.pid===sway.owner);
+  if(anchor<0)return [];
+  const chain=[before[anchor]], used=new Set([sway.owner]), blocked=new Set();
+  const count=before.length;
+  for(let step=1;step<count&&blocked.size<2;step++){
+    for(const direction of [-1,1]){
+      if(blocked.has(direction))continue;
+      const seat=before[(anchor+count+direction*step)%count], id=swayId(seat);
+      if(used.has(id)||(!seat.npc&&!agreed.has(id))){
+        blocked.add(direction);
+        continue;
+      }
+      used.add(id);
+      if(direction<0)chain.unshift(seat);
+      else chain.push(seat);
+    }
+  }
+  return chain;
+}
+
+function updateCircleSway(ordered, now) {
+  circle.seatedCount=ordered.length;
+  const map=circle.swayActors, approach=circle.swayApproach;
+  map.clear();
+  approach.clear();
+  const sway=liveSway(now);
+  if(!sway||now<sway.at||ordered.length<5)return;
+  const origin=circle.seats.get(sway.owner);
+  if(!origin)return;
+  const agreed=new Set(sway.yes), joined=new Set(sway.arrivals);
+  const isArrival=seat=> seat.npc ? seat.npc.plan.finish>sway.at : joined.has(seat.pid)&&agreed.has(seat.pid);
+  const chain=swayChain(ordered,sway,agreed,isArrival);
+  if(!chain.length)return;
+  const angle=Math.atan2(origin.x,origin.z-circle.center.z), inner=Math.max(.82,circle.radius*.68);
+  const initial=chain.length;
+  const arrived=ordered.filter(isArrival).sort((a,b)=>(a.npc?.plan.finish??sway.at)-(b.npc?.plan.finish??sway.at));
+  const spacing=Math.min(TAU/Math.max(5,initial+arrived.length),.58/inner);
+  const point=i=>ringPoint(angle+i*spacing,inner,circle.center.z);
+  const anchor=chain.findIndex(seat=>seat.pid===sway.owner);
+  let lo=-anchor, hi=chain.length-anchor-1;
+  const nearer=(spawn,left,right)=>
+    (spawn.x-left.x)**2+(spawn.z-left.z)**2 <= (spawn.x-right.x)**2+(spawn.z-right.z)**2;
+  for(const seat of arrived){
+    const spawn=seat.npc?.plan??circle.seats.get(seat.pid);
+    if(!spawn)continue;
+    if(nearer(spawn,point(lo-1),point(hi+1))){chain.unshift(seat);lo--;}
+    else{chain.push(seat);hi++;}
+  }
+  for(const npc of circle.npcs){
+    if(npc.plan.finish<=now||npc.plan.finish<=sway.at)continue;
+    const left=point(lo-1), right=point(hi+1);
+    approach.set(npc.key,nearer(npc.plan,left,right)?left:right);
+  }
+  for(const pid of roomRound?.walking??[]){
+    if(!joined.has(pid)||!agreed.has(pid))continue;
+    const from=circle.seats.get(pid),left=point(lo-1),right=point(hi+1);
+    if(from)approach.set(pid,nearer(from,left,right)?left:right);
+  }
+  const {phase,speed}=sampleSway(sway,now);
+  const elapsed=(now-sway.at)/1000;
+  const amt=smooth(elapsed/.24)*smooth((sway.until-now)/255);
+  for(let i=0;i<chain.length;i++){
+    const seat=chain[i], id=swayId(seat), base=seat.npc?.target??circle.seats.get(seat.pid);
+    if(!base)continue;
+    const target=point(lo+i), direct=isArrival(seat);
+    map.set(id,{x:base.x+(target.x-base.x)*amt,z:base.z+(target.z-base.z)*amt,
+      phase,speed,amt,direct,left:null,right:null});
+  }
+  for(let i=0;i<chain.length;i++){
+    const frame=map.get(swayId(chain[i]));
+    frame.left=i>0?map.get(swayId(chain[i-1])):null;
+    frame.right=i+1<chain.length?map.get(swayId(chain[i+1])):null;
+  }
+}
+
+function circleSway(id) { return circle.swayActors.get(id) || null; }
+
+function toggleCircleSway() {
+  const id = selfPid();
+  if (!session.active || !session.members.has(id) || roomRound?.walking?.includes(id)) return false;
+  const grouped = circle.seatedCount >= 5;
+  const active = liveSway();
+  if (window.__inRoom?.()) {
+    if (!serverAuthority) return false;
+    if (!active || active.owner === id) sendCircle('swayTap');
+    else sendCircle(active.yes.includes(id) ? 'swayLeave' : 'swayJoin');
+  } else {
+    soloSway = tapSoloSway(active,id,Date.now());
+  }
+  return grouped;
 }
 
 function memberSeats(members, arrivals) {
@@ -784,9 +922,10 @@ function repositionNpc(npc, target, dt) {
   const angle = Math.atan2(npc.x, npc.z - cz);
   const toAngle = Math.atan2(target.x, target.z - cz);
   const turn = bearing(toAngle - angle);
-  const distance = Math.hypot(turn * circle.radius, circle.radius - radius);
-  const step = Math.min(1, dt * 2.6 / Math.max(.32, distance));
-  const next = ringPoint(angle + turn * step, radius + (circle.radius - radius) * step, cz);
+  const toRadius = Math.hypot(target.x, target.z - cz);
+  const distance = Math.hypot(turn * Math.max(radius,toRadius), toRadius - radius);
+  const step = Math.min(1, dt * 3.5 / Math.max(.32, distance));
+  const next = ringPoint(angle + turn * step, radius + (toRadius - radius) * step, cz);
   npc.x = next.x;
   npc.z = next.z;
   return distance;
@@ -853,19 +992,20 @@ let lastNpcFrame = 0;
 function drawNpcs(now) {
   const dt = Math.max(0, Math.min(.05, (now - lastNpcFrame) / 1000));
   lastNpcFrame = now;
-  if (!circle.npcs.length) return;
   const wallTime = Date.now();
+  if (!circle.npcs.length) return;
   const playing = motionFrame(window.__inRoom?.() ? circleMotion() : localMotion, wallTime);
-  layoutCircle(wallTime);
   for (const npc of circle.npcs) {
     const { plan } = npc;
+    const sway = circleSway(npc.key);
+    if (sway && npc.target) npc.target = sway;
     if (wallTime < plan.at) {
       npc.rig.meshes.forEach(mesh => { mesh.visible = false; });
       continue;
     }
 
     const entering = wallTime < plan.finish;
-    const gate = ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
+    const gate = circle.swayApproach.get(npc.key) ?? ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
     const progress = clamp01((wallTime - plan.at) / Math.max(1, plan.finish - plan.at));
     const initial = !npc.shown;
     let stride = 0;
@@ -889,7 +1029,14 @@ function drawNpcs(now) {
         npc.x = npc.target.x;
         npc.z = npc.target.z;
       } else {
-        const distance = repositionNpc(npc, npc.target, dt);
+        let distance;
+        if(sway?.direct){
+          const dx=npc.target.x-npc.x,dz=npc.target.z-npc.z;
+          distance=Math.hypot(dx,dz);
+          const portion=Math.min(1,dt*4.4/Math.max(.06,distance));
+          npc.x+=dx*portion;
+          npc.z+=dz*portion;
+        } else distance=repositionNpc(npc,npc.target,dt);
         // Small foot movements while the ring closes, with the torso inward.
         stride = Math.sin((wallTime - plan.at) * .014) * Math.min(.105, distance);
       }
@@ -917,7 +1064,7 @@ function drawNpcs(now) {
         idle.points[10][1] += Math.max(0, stride) * .35;
         idle.points[11][1] += Math.max(0, -stride) * .35;
         return idle;
-      }, initial);
+      }, initial, session.initiator);
   }
 }
 
@@ -972,6 +1119,28 @@ let serverAuthority = false;
 let needServerSync = false;
 let roomOnline = new Set();
 const circleIntents = [];
+const circleCameraKey = 'masai.circle.cameraRound';
+function savedCameraRound() {
+  try { return sessionStorage.getItem(circleCameraKey); } catch { return null; }
+}
+let localCameraRound = savedCameraRound();
+function setLocalCameraRound(id) {
+  localCameraRound = id;
+  try {
+    if (id) sessionStorage.setItem(circleCameraKey, id);
+    else sessionStorage.removeItem(circleCameraKey);
+  } catch {}
+}
+function syncCircleCamera(round) {
+  // A broadcast or roster entry is not a local decision to switch cameras.
+  // Restore only this tab's previously joined round, or a confirmed local open/join.
+  if (circle.on && circleIntents.some(intent =>
+    (intent.op === 'open' || intent.op === 'join') && round.acks?.includes(intent.request))) {
+    setLocalCameraRound(round.id);
+  } else if (localCameraRound && (!circle.on || localCameraRound !== round.id)) {
+    setLocalCameraRound(null);
+  }
+}
 let intentTimer;
 
 function roomPresence() {
@@ -993,6 +1162,7 @@ function localizeRound(round, serverNowOverride) {
   const shift = value => (Number.isFinite(value) ? value - skew : value);
   const out = { ...round };
   delete out.now;
+  if (round.sway) out.sway = { ...round.sway, at: shift(round.sway.at), tick: shift(round.sway.tick), lastTap: shift(round.sway.lastTap), until: shift(round.sway.until) };
   if (Array.isArray(round.spawns)) out.spawns = round.spawns.map(shift);
   if (Array.isArray(round.arrivals)) {
     out.arrivals = round.arrivals.map(arrival => (arrival && typeof arrival === 'object'
@@ -1026,6 +1196,7 @@ function applyRound(round, options = {}) {
     session.members = new Set(round.members);
     session.npcCount = npcCount(round.count);
     circle.on = session.members.has(selfPid());
+    syncCircleCamera(round);
     if (circle.on) hideInvite();
     else if (round.id !== previousId) showInvite(round.name);
     syncNpcs(session.npcCount, round.spawns, round.arrivals);
@@ -1236,7 +1407,7 @@ function flushCircleIntent() {
 }
 
 function sendCircle(op) {
-  if (op !== 'add' && circleIntents.some(intent => intent.op === op)) return;
+  if (op === 'swayTap' ? circleIntents.filter(intent=>intent.op===op).length >= 8 : op !== 'add' && circleIntents.some(intent => intent.op === op)) return;
   const intent = { op, id: roomRound?.id, name: op === 'open' ? myName() : undefined,
     walk: op === 'join', request: makeRequestId() };
   circleIntents.push(intent);
@@ -1291,6 +1462,8 @@ function closeCircle() {
   session.members.clear();
   session.npcCount = 0;
   circle.on = false;
+  setLocalCameraRound(null);
+  soloSway = null;
   syncNpcs(0);
   hideInvite();
   circleLabel();
@@ -1369,7 +1542,7 @@ function crowdPlace(point, now) {
   for (const npc of circle.npcs) {
     const { plan } = npc;
     if (now < plan.at - 140 || now > plan.finish + 300) continue;
-    const target = npc.target ?? ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
+    const target = circle.swayApproach.get(npc.key) ?? npc.target ?? ringPoint(npc.gateAngle ?? plan.angle, circle.radius, circle.center.z);
     const dx = target.x - plan.x, dz = target.z - plan.z;
     const length = Math.hypot(dx, dz) || 1;
     const sideX = dz / length, sideZ = -dx / length;
@@ -1392,21 +1565,50 @@ function crowdPlace(point, now) {
 }
 
 let circleCameraActive = false;
-function circleCameraOn() { return circleEnabled && circle.on; }
-function beforeRender(camera, defaultFov, now) {
+let circleStageCamera = false;
+const circleCamName=()=>document.getElementById('camName');
+function toggleCircleCamera() {
+  if(!circleCameraOn())return false;
+  circleStageCamera=!circleStageCamera;
+  return true;
+}
+function circleCameraLabel() {
+  const ja=japanese();
+  return circleStageCamera?(ja?'ステージ＋サークル':'圈＋舞台'):(ja?'サークル俯瞰':'开圈俯视');
+}
+function circleCameraOn() {
+  return circleEnabled && session.active && session.members.has(selfPid())
+    && (!window.__inRoom?.() || (roomRound?.id && localCameraRound === roomRound.id));
+}
+function beforeRender(camera, defaultFov, now, normalLabel) {
   if (!circleEnabled) return;
   drawNpcs(now);
-  const takeCamera = circle.on;
+  const takeCamera = Boolean(circleCameraOn());
   if (takeCamera) {
+    const label=circleCameraLabel(), name=circleCamName();
+    if(name&&name.textContent!==label)name.textContent=label;
     const radius = circle.radius;
     camera.up.set(0, 1, 0);
-    camera.position.set(circle.center.x, 4.2 + radius * 1.1, circle.center.z + radius + 3.4);
-    if (camera.fov !== 55) {
-      camera.fov = 55;
+    let fov=55;
+    if(circleStageCamera){
+      // Pull back in portrait instead of increasing pitch: keep both the
+      // near rim of the circle and the performers on stage in the same frame.
+      const portrait=Math.max(0,1/Math.max(.44,camera.aspect)-1);
+      const depth=5.65+radius*.22+portrait*(1.9+radius*.54);
+      camera.position.set(circle.center.x,3.2+radius*.52,circle.center.z+radius+depth);
+      camera.lookAt(circle.center.x,1.42,circle.center.z*.34-1.65);
+      fov=52+Math.min(13,portrait*12);
+    }else{
+      camera.position.set(circle.center.x, 4.2 + radius * 1.1, circle.center.z + radius + 3.4);
+      camera.lookAt(circle.center.x, .7, circle.center.z - radius * .55);
+    }
+    if (camera.fov !== fov) {
+      camera.fov = fov;
       camera.updateProjectionMatrix();
     }
-    camera.lookAt(circle.center.x, .7, circle.center.z - radius * .55);
   } else if (circleCameraActive) {
+    const name=circleCamName();
+    if(name&&typeof normalLabel==='string')name.textContent=normalLabel;
     camera.fov = defaultFov;
     camera.updateProjectionMatrix();
   }
@@ -1414,14 +1616,16 @@ function beforeRender(camera, defaultFov, now) {
 }
 
 function circleSeat(pid) {
-  return circle.seats.get(pid);
+  const seat = circle.seats.get(pid);
+  const land = circleSway(pid) ?? circle.swayApproach.get(pid);
+  return seat && land ? { ...seat, x:land.x, z:land.z } : seat;
 }
 
 function circleCenter() { return session.active ? circle.center : null; }
 
 window.__circle = circle;
 window.__session = session;
-window.mygoWotagei = { tapBeat: acceptTap, stopTechnique, pose, peerPose, peerAct, circleSeat, circleCenter, circleCameraOn, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom, useServerCircle };
+window.mygoWotagei = { tapBeat: acceptTap, stopTechnique, pose, peerPose, peerAct, circleSeat, circleCenter, circleCameraOn, toggleCircleCamera, arriveCircle, crowdPlace, circleSway, toggleCircleSway, refreshCircleLayout:layoutCircle, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom, useServerCircle };
 updateActions();
 circleLabel();
 updateInviteLocale();

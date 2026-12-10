@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 
 from aiohttp import WSMsgType, WSServerHandshakeError
@@ -295,6 +296,57 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         await self.next_event(host, "presence_state", ROOM)
         await self.next_event(guest, "presence_state", ROOM)
         return host, guest
+
+    async def test_circle_sway_consent_late_arrival_and_stop(self):
+        host, guest = await self.open_room()
+        await self.intent(host, "open", "open-1", name="Host")
+        await self.wait_circle(host, "cstate")
+        await self.wait_circle(guest, "cstate")
+        await self.intent(guest, "swayStart", "not-in-circle", id="open-1")
+        self.assertEqual((await self.wait_circle(guest, "cdeny"))["reason"], "not_member")
+
+        await self.intent(host, "swayStart", "sway-1", id="open-1")
+        sway = (await self.wait_circle(host, "cstate"))["round"]["sway"]
+        self.assertEqual(sway["owner"], "phost")
+        self.assertEqual(sway["yes"], ["phost"])
+        self.assertGreater(sway["until"], sway["at"])
+
+        await self.intent(guest, "join", "join-1", id="open-1", walk=True)
+        joined = (await self.wait_circle(host, "cstate"))["round"]
+        self.assertEqual(joined["walking"], ["pguest"])
+        self.assertEqual(joined["sway"]["yes"], ["phost", "pguest"])
+        self.assertEqual(joined["sway"]["arrivals"], ["pguest"])
+        self.assertEqual(joined["sway"]["at"], sway["at"])
+        await self.intent(guest, "arrived", "arrived-1", id="open-1")
+        self.assertEqual((await self.wait_circle(host, "cstate"))["round"]["walking"], [])
+
+        await self.intent(guest, "swayLeave", "stop-1", id="open-1")
+        self.assertEqual((await self.wait_circle(host, "cstate"))["round"]["sway"]["yes"], ["phost"])
+        await self.intent(guest, "swayJoin", "rejoin-1", id="open-1")
+        self.assertEqual((await self.wait_circle(host, "cstate"))["round"]["sway"]["yes"], ["phost", "pguest"])
+        await self.intent(host, "swayStop", "stop-2", id="open-1")
+        self.assertIsNone((await self.wait_circle(host, "cstate"))["round"]["sway"])
+
+    async def test_circle_sway_taps_accelerate_without_resetting_phase(self):
+        host, guest = await self.open_room()
+        await self.intent(host, "open", "open-1", name="Host")
+        await self.wait_circle(host, "cstate")
+        await self.intent(host, "swayTap", "tap-1", id="open-1")
+        first = (await self.wait_circle(host, "cstate"))["round"]["sway"]
+        self.assertAlmostEqual(first["speed"], 5.2)
+        await asyncio.sleep(.16)
+        await self.intent(host, "swayTap", "tap-2", id="open-1")
+        second = (await self.wait_circle(host, "cstate"))["round"]["sway"]
+        self.assertGreater(second["speed"], first["speed"])
+        self.assertEqual(second["at"], first["at"])
+        self.assertGreater(second["phase"], 0)
+        self.assertGreater(second["end"], first["end"])
+        self.assertGreater(second["until"], first["until"])
+        await asyncio.sleep(.15)
+        await self.intent(host, "swayTap", "tap-3", id="open-1")
+        third = (await self.wait_circle(host, "cstate"))["round"]["sway"]
+        self.assertGreater(third["speed"], second["speed"])
+        self.assertGreater(third["phase"], second["phase"])
 
     async def test_circle_is_arbitrated_by_the_relay(self):
         host, guest = await self.open_room()
