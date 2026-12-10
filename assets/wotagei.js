@@ -1075,18 +1075,20 @@ function circleLabel() {
   let label = ja ? 'サークル' : '开圈';
   if (session.active) {
     if (session.initiator === selfPid()) label = (ja ? 'NPC追加 ' : '加人 ') + session.npcCount;
-    else if (member) label = ja ? '参加中' : '圈中';
+    else if (member) label = ja ? '退出' : '退出开圈';
     else label = ja ? '参加' : '加入';
   }
   dissolveButton.textContent = ja ? '解散' : '解散';
   dissolveButton.hidden = !session.active || session.initiator !== selfPid();
   circleButton.textContent = label;
   circleButton.setAttribute('aria-pressed', String(member));
-  circleButton.title = session.active
-    ? (member
-      ? (ja ? '長押しでサークル退出' : '长按退出开圈')
-      : (ja ? 'タップでサークル参加' : '点一下加入开圈'))
-    : (ja ? 'タップで開円・NPC追加、長押しで退出' : '点一下开圈，长按退出');
+  circleButton.title = !session.active
+    ? (ja ? 'タップで開円' : '点一下开圈')
+    : session.initiator === selfPid()
+      ? (ja ? 'タップでNPC追加、長押しで退出' : '点一下加人，长按退出')
+      : member
+        ? (ja ? 'タップでサークル退出' : '点一下退出开圈')
+        : (ja ? 'タップでサークル参加' : '点一下加入开圈');
 }
 
 let inviteSender = '';
@@ -1497,22 +1499,47 @@ function acceptCircleMotion(pid, motion) {
 document.getElementById('circleJoinBtn').addEventListener('click', joinCircle);
 document.getElementById('circleIgnoreBtn').addEventListener('click', hideInvite);
 
-let circlePressAt = 0;
+function activateCircleButton(held = false) {
+  const member = session.members.has(selfPid());
+  if (session.active && member && (held || session.initiator !== selfPid())) {
+    leaveCircle();
+  } else if (!held) {
+    if (!session.active) openCircle();
+    else if (session.initiator === selfPid()) addNpc();
+    else joinCircle();
+  }
+}
+
+let circlePress = null;
 if (circleButton) {
   circleLabel();
   circleButton.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || circlePress) return;
     event.preventDefault();
-    circlePressAt = performance.now();
+    circlePress = { id: event.pointerId, at: performance.now() };
+    if (event.isTrusted) circleButton.setPointerCapture(event.pointerId);
   });
-  circleButton.addEventListener('pointerup', () => {
-    const held = performance.now() - circlePressAt;
-    if (held >= 600) {
-      if (session.active && session.members.has(selfPid())) leaveCircle();
-      return;
-    }
-    if (!session.active) openCircle();
-    else if (session.initiator === selfPid()) addNpc();
-    else if (!session.members.has(selfPid())) joinCircle();
+  circleButton.addEventListener('pointerup', event => {
+    if (circlePress?.id !== event.pointerId) return;
+    const held = performance.now() - circlePress.at >= 600;
+    circlePress = null;
+    activateCircleButton(held);
+  });
+  for (const name of ['pointercancel', 'lostpointercapture']) {
+    circleButton.addEventListener(name, event => {
+      if (circlePress?.id === event.pointerId) circlePress = null;
+    });
+  }
+  // Keep Space on this control from reaching the simulator's jump shortcut.
+  circleButton.addEventListener('keydown', event => {
+    if (event.code !== 'Space' && event.code !== 'Enter') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) activateCircleButton();
+  });
+  // A screen reader can activate the button without pointer or key events.
+  circleButton.addEventListener('click', event => {
+    if (event.detail === 0) activateCircleButton();
   });
 }
 

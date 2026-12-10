@@ -166,6 +166,16 @@ try {
   assert(hostJoined.members.length === 2 && guestJoined.members.length === 2, 'both clients agree on circle members');
   assert(hostJoined.members.includes(hostJoined.me) && guestJoined.members.includes(guestJoined.me), 'both players are on the ring');
 
+  // A joined guest can leave by pressing the same button they used to join.
+  await loser.evaluate(tapCircle);
+  await Promise.all([winner, loser].map(page =>
+    page.until('window.__session.active && window.__session.members.size === 1 && window.__inRoom()')
+  ));
+  const afterGuestExit = await loser.evaluate(state);
+  assert(!afterGuestExit.members.includes(afterGuestExit.me), 'guest left the circle and stayed in the room');
+  await loser.evaluate(tapCircle);
+  await Promise.all([winner, loser].map(page => page.until('window.__session.members.size === 2')));
+
   // The owner starts a technique; NPCs follow on the other client. A headless
   // background tab pauses requestAnimationFrame, so bring it to the front.
   await winner.evaluate(`document.querySelector('[data-technique="raisnake"]').click()`);
