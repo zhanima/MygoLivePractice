@@ -21,15 +21,22 @@ const actions = document.querySelector('#wotageiActions');
 const more = document.querySelector('#wotageiMore');
 const stopBtn = document.querySelector('#wotageiStop');
 const extras = document.querySelector('#wotageiExtras');
+const oad = document.querySelector('#wotageiOad');
 const hint = document.querySelector('#wotageiBpmHint');
 const tempo = document.querySelector('#wotageiTempo');
 const beats = document.querySelector('#wotageiBeats');
 const status = document.querySelector('#wotageiStatus');
+const OAD_IDS = ['extra-oad-l1', 'extra-oad-r1', 'extra-oad-l2', 'extra-oad-r2'];
+const GRAB_ID = 'extra-抢不到包';
 const names = {
   raisnake: ['雷蛇', '雷蛇'],
   longmao: ['龙茅', '龍茅'],
   muramasa: ['村正', '村正'],
   romance: ['罗曼斯', 'ロマンス'],
+  'extra-oad-l1': ['OAD 左', 'OAD 左'],
+  'extra-oad-r1': ['OAD 右', 'OAD 右'],
+  'extra-oad-l2': ['OAD 左', 'OAD 左'],
+  'extra-oad-r2': ['OAD 右', 'OAD 右'],
 };
 let poses;
 let loading;
@@ -88,9 +95,9 @@ function updateActions() {
     button.setAttribute('aria-pressed', String(active?.id === id));
     button.classList.toggle('queued', queued === id);
   }
-  toggle.textContent = ja ? 'ヲタ芸' : '地下艺';
+  toggle.textContent = '地下艺';
   actions.setAttribute('aria-label', toggle.textContent);
-  const extraLabel = ja ? '追加のヲタ芸' : '更多地下艺';
+  const extraLabel = ja ? '追加の地下艺' : '更多地下艺';
   more.setAttribute('aria-label', extraLabel);
   more.title = extraLabel;
   extras.setAttribute('aria-label', extraLabel);
@@ -99,10 +106,14 @@ function updateActions() {
   tempo.title = ja ? 'タップで BPM 測定、左右ドラッグで調整' : '点按打拍测 BPM，按住左右滑动调速';
   tempo.textContent = bpm + ' BPM';
   beats.value = active ? active.beats + ' 拍' : '— 拍';
+  if (oad) {
+    oad.disabled = !OAD_IDS.every(id => poses?.[id]);
+    oad.setAttribute('aria-pressed', String(OAD_IDS.includes(active?.id)));
+  }
   if (stopBtn) {
     stopBtn.hidden = !(active || queued || requested);
     stopBtn.textContent = ja ? '停止' : '停止';
-    stopBtn.title = ja ? '再生中のヲタ芸を停止' : '停止当前地下艺';
+    stopBtn.title = ja ? '再生中の地下艺を停止' : '停止当前地下艺';
   }
   if (loadFailed) setStatus(ja ? '読込失敗・開き直して再試行' : '动作加载失败，重新打开可重试');
   else if (requested) setStatus(ja ? '読み込み中' : '加载中');
@@ -190,7 +201,7 @@ async function loadPoses() {
   try {
     const [core, extra] = await Promise.all([
       loadTechniqueBundle('public', './wotagei-public-poses.js'),
-      loadTechniqueBundle('extra', './wotagei-extra-poses.js').catch(error => {
+      loadTechniqueBundle('extra', './wotagei-extra-poses.js?v=1').catch(error => {
         console.warn('Extra wotagei motion:', error);
         return {};
       }),
@@ -372,6 +383,12 @@ actions.addEventListener('click', event => {
   const button = event.target.closest('[data-technique]');
   if (!button) return;
   const id = button.dataset.technique;
+  if (id === GRAB_ID) {
+    lastTechniqueTap = { id: null, at: 0 };
+    if (active && active.id !== id) interruptTechnique(id);
+    else selectTechnique(id);
+    return;
+  }
   const now = performance.now();
   if (lastTechniqueTap.id === id && now - lastTechniqueTap.at < DOUBLE_TAP_MS) {
     lastTechniqueTap.at = 0;
@@ -398,6 +415,14 @@ function stopTechnique() {
 
 more.addEventListener('click', () => showExtras(extras.hidden));
 stopBtn?.addEventListener('click', stopTechnique);
+let oadSlice = 0;
+oad?.addEventListener('click', () => {
+  const id = OAD_IDS[oadSlice];
+  oadSlice = (oadSlice + 1) % OAD_IDS.length;
+  lastTechniqueTap = { id: null, at: 0 };
+  if (active && !OAD_IDS.includes(active.id)) interruptTechnique(id);
+  else selectTechnique(id);
+});
 toggle.addEventListener('click', () => {
   actions.hidden = !actions.hidden;
   toggle.setAttribute('aria-expanded', String(!actions.hidden));
@@ -546,7 +571,7 @@ if (circleButton) {
   circleButton.setAttribute('aria-pressed', 'false');
   circleButton.title = '开圈：点一下开圈/加人，长按退出';
   circleButton.textContent = '开圈';
-  toggle.insertAdjacentElement('afterend', circleButton);
+  (oad || toggle).insertAdjacentElement('afterend', circleButton);
   dissolveButton.type = 'button';
   dissolveButton.id = 'wotageiDissolve';
   dissolveButton.textContent = '解散';
@@ -1396,7 +1421,7 @@ function circleCenter() { return session.active ? circle.center : null; }
 
 window.__circle = circle;
 window.__session = session;
-window.mygoWotagei = { tapBeat: acceptTap, pose, peerPose, peerAct, circleSeat, circleCenter, circleCameraOn, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom, useServerCircle };
+window.mygoWotagei = { tapBeat: acceptTap, stopTechnique, pose, peerPose, peerAct, circleSeat, circleCenter, circleCameraOn, arriveCircle, crowdPlace, beforeRender, roomRoster, roomPresence, roomDisconnected, leaveRoom, useServerCircle };
 updateActions();
 circleLabel();
 updateInviteLocale();
