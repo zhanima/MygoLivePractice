@@ -342,12 +342,14 @@ function projectPose(points2d, x, elevation, z, root, yaw = 0) {
   const heel = Math.max(points2d[10][1], points2d[11][1]);
   const rootX = root === 'feet' ? (points2d[10][0] + points2d[11][0]) * .5 : 0;
   const cosYaw = Math.cos(yaw), sinYaw = Math.sin(yaw);
-  const points = points2d.map(([px, py], joint) => [
+  const points = points2d.map(([px, py, pz], joint) => [
     x - (px - rootX) * BODY_SCALE,
     elevation + .05 + (heel - py) * BODY_SCALE,
-    z + DEPTH[joint] * cosYaw + (joint % 2 ? -.12 : .12) * sinYaw,
+    z + (pz === undefined
+      ? DEPTH[joint] * cosYaw + (joint % 2 ? -.12 : .12) * sinYaw
+      : pz * BODY_SCALE),
   ]);
-  return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw };
+  return { points, hip: midpoint(points[6], points[7]), chest: midpoint(points[0], points[1]), yaw, spatial: points2d[0].length === 3 };
 }
 
 function techniquePose(motion, elapsed, x, elevation, z, turns = motion.turns) {
