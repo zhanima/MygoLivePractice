@@ -6041,5 +6041,47 @@ let ja=-1,Ja="",Va=_();function Wa(){requestAnimationFrame(Wa);const t=_();let e
 </script>
 
 <script src="./assets/wotagei.js?v=58"></script>
+
+<!-- Test-server notice: shown for 5 s on every page load, clickable. -->
+<style>
+#testServerBanner{
+  position:fixed;left:0;right:0;top:0;z-index:99999;display:block;
+  padding:11px 16px;text-align:center;text-decoration:none;
+  font:600 14px/1.45 system-ui,-apple-system,"Noto Sans SC",sans-serif;
+  color:#ffe9f2;background:linear-gradient(90deg,#2c1730,#3b1f36 45%,#2a1a3c);
+  border-bottom:1px solid #ff8fb3;box-shadow:0 3px 18px rgba(0,0,0,.55);
+  transition:opacity .55s ease,transform .55s ease;
+}
+#testServerBanner b{color:#ffb9cf}
+#testServerBanner u{color:#9fe8ff;text-decoration:underline;text-underline-offset:2px}
+#testServerBanner.hide{opacity:0;transform:translateY(-115%);pointer-events:none}
+@media (max-width:520px){#testServerBanner{font-size:12.5px;padding:9px 12px}}
+</style>
+<a id="testServerBanner" href="https://live.bangear.com/" target="_blank" rel="noopener noreferrer"
+   role="status" aria-label="本网址今后作为测试服，正式服请移步 live.bangear.com">
+  本网址今后作为<b>测试服</b>，正式服请移步 <u>https://live.bangear.com/</u>
+</a>
+<script>
+(() => {
+  const banner = document.getElementById('testServerBanner');
+  if (!banner) return;
+  const HIDE_MS = 5000;
+  const hide = () => banner.classList.add('hide');
+  // 5 s from load, or as soon as the tab has been visible for 5 s in total,
+  // so a page opened in a background tab does not burn the timer unseen.
+  let shown = 0;
+  let since = null;
+  const tick = () => {
+    if (document.hidden) { since = null; return; }
+    if (since === null) since = performance.now();
+    shown += performance.now() - since;
+    since = performance.now();
+    if (shown >= HIDE_MS) { hide(); return; }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  document.addEventListener('visibilitychange', () => { since = null; });
+})();
+</script>
 </body>
 </html>
